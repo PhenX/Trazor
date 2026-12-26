@@ -101,6 +101,28 @@ describe('rampEvidence', () => {
     expect(rampEvidence(flat.subarray(0, 48), 4, 4)).toEqual(NO_RAMP_EVIDENCE)
     expect(rampEvidence(flat.subarray(0, 30), 64, 64)).toEqual(NO_RAMP_EVIDENCE)
   })
+
+  it('reads the rows on both sides of missing pixels', () => {
+    // Two flat halves across an upright hard edge, one edge a row.
+    const rgb = new Float32Array(64 * 64 * 3)
+    for (let i = 0; i < rgb.length; i++) rgb[i] = Math.floor(i / 3) % 64 < 32 ? 0.2 : 0.8
+    const whole = rampEvidence(rgb, 64, 64)
+    expect(whole.edges).toBe(62)
+    rgb.fill(Number.NaN, 24 * 64 * 3, 40 * 64 * 3)
+    // The 16 missing rows, and the row on either side whose gradient reads into them.
+    expect(rampEvidence(rgb, 64, 64)).toEqual({ ...whole, edges: 44, cores: 44 })
+  })
+
+  it('takes no missing pixel for a plateau', () => {
+    // A level hard edge under row 29, the rows past 31 missing.
+    const rgb = new Float32Array(64 * 64 * 3)
+    for (let i = 0; i < rgb.length; i++) rgb[i] = i < 30 * 64 * 3 ? 0.2 : 0.8
+    expect(rampEvidence(rgb, 64, 64).edges).toBe(62)
+    rgb.fill(Number.NaN, 32 * 64 * 3)
+    const cut = rampEvidence(rgb, 64, 64)
+    expect(cut.cores).toBe(62)
+    expect(cut.edges).toBe(0)
+  })
 })
 
 describe('gridContrast', () => {

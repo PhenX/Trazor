@@ -571,6 +571,12 @@ function tonedSheet(kind: 'lines' | 'hatched' | 'gray' | 'print' | 'photo') {
 }
 
 describe('analyzeImage', () => {
+  it('returns on a pixel buffer shorter than the image', () => {
+    const logo = flatLogo()
+    const cut = { ...logo, data: logo.data.subarray(0, logo.data.length / 2) }
+    expect(analyzeImage(cut).width).toBe(200)
+  })
+
   it('measures a flat logo as non-photographic with few colors', () => {
     const a = analyzeImage(flatLogo())
     expect(a.distinctColors).toBeLessThanOrEqual(4)
