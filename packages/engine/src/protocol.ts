@@ -180,6 +180,9 @@ export interface HelperStackMessage {
   islandPixels: ArrayBuffer
   /** Int32 run boundaries into `islandPixels` (`islandLabels` length + 1), transferred. */
   islandOffsets: ArrayBuffer
+  /** How far the sheets run on beneath each other (`SheetReach`). */
+  scale: number
+  whole: boolean
   turnPolicy: TurnPolicy
   /** Speck floor: boundaries enclosing fewer pixels are dropped. */
   minArea: number
@@ -302,8 +305,8 @@ export interface HelperBandBatchMessage {
 /**
  * A unit of parallel work:
  *
- * - `trace-layers` — stacked layering: build the layer's union flood mask from
- *   the cached plan, decompose it, curve-fit and serialize its shapes.
+ * - `trace-layers` — stacked layering: fill the layer's sheet from the cached
+ *   plan, decompose it, curve-fit and serialize its shapes.
  * - `trace-rings` — one ring of the bw mask: run its polygon and curve stages.
  *   No serialization — a bw shape is an outer ring plus the holes under it, and
  *   one ink silhouette routinely holds most of the rings in the image, so the

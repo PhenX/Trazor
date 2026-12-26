@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
+import { createRaster, normalizeSettings, setPixel } from '@trazor/core'
 import type { LabelMap } from '@trazor/core'
+import { vectorize } from '@trazor/engine'
 import { planOnBase, stackPlan, stackedEdge } from '../src/native'
+
+const LAID = { scale: 1, whole: false }
 
 /**
  * A poster in labels: a backdrop (A) with stars (E), and letter fills (B) inside
@@ -65,20 +69,26 @@ function perimeters(labels: LabelMap): number[] {
 }
 
 describe('stacked base', () => {
-  it('builds a contested base on the stack that traces the least edge', () => {
-    const { labels, counts } = poster()
-    const perim = perimeters(labels)
-    // The fills lead the perimeter vote with the backdrop within a tenth of
-    // them: a contest the vote alone cannot settle.
-    expect(perim[1]).toBe(Math.max(...perim))
-    expect(perim[0]).toBeGreaterThan(0.85 * perim[1])
-    const chosen = stackedEdge(stackPlan(labels, counts), labels.width)
-    for (const base of [0, 1]) {
-      expect(chosen).toBeLessThanOrEqual(
-        stackedEdge(planOnBase(labels, counts, base), labels.width),
-      )
-    }
-  })
+  it.each([
+    ['held to what lies on it', LAID],
+    ['whole', { scale: 1, whole: true }],
+  ])(
+    'builds a contested base on the stack that traces the least edge, each sheet %s',
+    (_, reach) => {
+      const { labels, counts } = poster()
+      const perim = perimeters(labels)
+      // The fills lead the perimeter vote with the backdrop within a tenth of
+      // them: a contest the vote alone cannot settle.
+      expect(perim[1]).toBe(Math.max(...perim))
+      expect(perim[0]).toBeGreaterThan(0.85 * perim[1])
+      const chosen = stackedEdge(stackPlan(labels, counts, reach), labels.width)
+      for (const base of [0, 1]) {
+        expect(chosen).toBeLessThanOrEqual(
+          stackedEdge(planOnBase(labels, counts, reach, base), labels.width),
+        )
+      }
+    },
+  )
 
   it('keeps the perimeter vote when nothing contests it', () => {
     const { labels } = poster()
@@ -90,7 +100,7 @@ describe('stacked base', () => {
     const perim = perimeters(flat)
     expect(perim[0]).toBe(Math.max(...perim))
     expect(perim[1]).toBeLessThan(0.8 * perim[0])
-    expect(stackPlan(flat, counts).order[0]).toBe(0)
+    expect(stackPlan(flat, counts, LAID).order[0]).toBe(0)
   })
 
   it('traces a layer once per side of its cut', () => {
@@ -100,8 +110,35 @@ describe('stacked base', () => {
       0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1,
     ])
     const labels: LabelMap = { width: 6, height: 4, data, count: 2 }
-    const plan = planOnBase(labels, Uint32Array.from([16, 8]), 0)
+    const plan = planOnBase(labels, Uint32Array.from([16, 8]), LAID, 0)
     expect(plan.order).toEqual([0, 1])
     expect(stackedEdge(plan, 6)).toBe(20 + 12)
+  })
+
+  it('is picked for whole sheets where planar geometry cuts its own', async () => {
+    // Three blocks, 8 px a letter: whole sheets trace the least edge on A, and
+    // sheets held to what lies on them on C.
+    const rows = ['AAAABBBBB', 'AAAABBBBB', 'AAAACCCCC', 'AAAACCCCC', 'AAAACCCCC', 'AAAACCCCC']
+    const paint: Record<string, [number, number, number, string]> = {
+      A: [200, 40, 40, '#c82828'],
+      B: [240, 220, 90, '#f0dc5a'],
+      C: [40, 80, 200, '#2850c8'],
+    }
+    const img = createRaster(rows[0].length * 8, rows.length * 8)
+    for (let y = 0; y < img.height; y++) {
+      for (let x = 0; x < img.width; x++) {
+        const [r, g, b] = paint[rows[Math.floor(y / 8)][Math.floor(x / 8)]]
+        setPixel(img, x, y, r, g, b)
+      }
+    }
+    const base = async (geometry: 'classic' | 'planar'): Promise<string | undefined> => {
+      const settings = { mode: 'color' as const, paletteSize: 3, maxDimension: 0, geometry }
+      const traced = await vectorize(img, normalizeSettings(settings), undefined, {
+        withDocument: true,
+      })
+      return traced.document?.shapes[0].fill?.toLowerCase()
+    }
+    expect(await base('planar')).toBe(paint.A[3])
+    expect(await base('classic')).toBe(paint.C[3])
   })
 })

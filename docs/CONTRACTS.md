@@ -890,7 +890,8 @@ export function closedPathToCommands(
 // the stub's first vertex: a ring with only two corners collapses such a stub into one tip only where
 // the outline with the tip renders that window closer (absolute difference) than the one with the two
 // corners, and so does a ring with a whole-ring `coverage` patch where its tip is a guess on a blunt
-// stroke end at most 2.5 source px wide.
+// stroke end at most 2.5 source px wide; `hidden` is 1 for each ring point a `setback` moved, 0 for the
+// others: a stub collapses into a tip only between two edges that show.
 export interface RingFit {
   polygon: FlatPoints
   geom: FlatPoints
@@ -900,6 +901,7 @@ export interface RingFit {
   extent: number
   coverage?: CoveragePatch
   tips?: TipCoverage[]
+  hidden?: Uint8Array
 }
 export interface TipCoverage {
   vertex: number // the stub runs from this polygon vertex to the next
@@ -970,7 +972,7 @@ export function refineRingToField(
 // present, reads pixel (x, y) between the two colors the field reads pixel (rx, ry) between (`NaN`
 // where (rx, ry) is not read from the image); `underlaid(x, y)`, where present, tells whether pixel
 // (x, y), outside the boundary, holds a label painted more than one stacked layer below the one inside,
-// so a layer painted between them runs its own edge beneath this one, set back from the lattice.
+// so a layer painted between them may run its own edge beneath this one, set back from the lattice.
 export interface SignedField {
   width: number
   height: number
@@ -1728,8 +1730,8 @@ export interface TraceChart {
 // the bw shapes' rings or its share of the cutout chain network ONCE per key, keeps its own
 // ring/polygon caches (so a warm curve tweak re-fits in the helper without shipping or recomputing
 // geometry), and answers job messages one unit at a time. The parallel unit is:
-//   trace-layers — one stacked layer: rebuild its union flood mask from the shared plan, decompose,
-//                  curve-fit and serialize its shapes. A layer whose color sits over an underlay
+//   trace-layers — one stacked layer: fill its sheet from the shared plan, decompose, curve-fit and
+//                  serialize its shapes. A layer whose color sits over an underlay
 //                  carries two paints, and its geometry is serialized once per paint (the base's
 //                  copy first), so a unit can return more serialized shapes than command runs.
 //   trace-rings  — one ring of the bw mask: its polygon and curve stages. A bw shape is an outer ring
@@ -1759,7 +1761,7 @@ export interface TraceChart {
 // event loop once per batch, so a cancel interleaves with a running job.
 //
 // MEMORY: each helper holds its own copy of what it is sent — the working image (4·w·h bytes, 45 MB
-// at 4096×2731), plus for stacked the label map (4·w·h) and its pixel buckets, for bw its share of
+// at 4096×2731), plus for stacked the label map and its pieces (about 17·w·h), for bw its share of
 // the rings and the coverage field (4·w·h), for cutout the Oklab buffer it derives (12·w·h), and
 // for the ink front end the band merge's image, labels, components and evidence (about 37·w·h) —
 // on top of its ring and polygon caches. Size the pool for the image, not only for the core count.

@@ -30,6 +30,9 @@ export interface StackPlanPayload {
   islandPixels: Int32Array
   /** Run boundaries into `islandPixels` (`islandLabels` length + 1). */
   islandOffsets: Int32Array
+  /** How far the sheets run on beneath each other (`SheetReach`). */
+  scale: number
+  whole: boolean
   turnPolicy: TurnPolicy
   minArea: number
 }
@@ -267,6 +270,8 @@ export class HelperPool {
           islandLabels,
           islandPixels,
           islandOffsets,
+          scale: plan.scale,
+          whole: plan.whole,
           turnPolicy: plan.turnPolicy,
           minArea: plan.minArea,
         },

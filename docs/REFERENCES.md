@@ -125,8 +125,10 @@ where it is used. Keep this file up to date when adding or changing algorithms.
   only when the shapes' geometry within the pixel is uncorrelated. Two stacked
   shapes drawn along the same edge are fully correlated there, and compositing
   them leaks the lower color into the edge pixels — a seam of the base color along
-  a sheet's edge. A stacked base layer's edge that runs hidden under a sheet
-  painted above it is therefore set back beneath the sheet
+  a sheet's edge. A stacked base layer therefore runs on beneath a whole region
+  painted above it only where that region lies on it, or where it is the first
+  painted there (`packages/engine/src/sheets.ts`), so few edges coincide, and its edge that
+  runs hidden under a sheet painted above it is set back beneath the sheet
   (`packages/engine/src/setback.ts`, applied by `refineRingToField`). The planar
   chain sets back a hidden edge's shared fit, sampled about a working pixel apart
   with every segment end kept (`fittedPoints`; an arc read in its center form,

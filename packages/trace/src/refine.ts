@@ -34,7 +34,7 @@ export interface SignedField {
   /**
    * Whether pixel (x, y), outside the boundary, holds a label painted more
    * than one stacked layer below the one inside: a layer painted between the
-   * two then runs its own edge beneath this one, set back from the lattice.
+   * two may then run its own edge beneath this one, set back from the lattice.
    * Absent, no edge is.
    */
   underlaid?(x: number, y: number): boolean
@@ -439,7 +439,7 @@ export function refineRingToField(
       if (back + ahead >= LONG_RUN) continue
       if (back + ahead >= STEP_RUN || !measuredOn(a) || !measuredOn(b)) {
         // A longer run, or one closed by a point moved through a filled
-        // value, only where no layer painted below runs its own edge, set
+        // value, only where no layer painted below can run its own edge, set
         // back from the lattice, beneath this one: a fit along the located
         // edge would leave that edge showing.
         if (under[i] === 1 || !located(a) || !located(b)) continue
@@ -794,8 +794,8 @@ export interface LayerFieldSource {
   paletteRgb: Uint8Array
   /**
    * The color painted inside the mask: a lifted island's own label, or −1 for
-   * a base layer, whose mask is a union under the sheets above it and whose
-   * edge therefore meets each inside pixel's own label color.
+   * a base layer, whose mask runs on under the sheets above it and whose edge
+   * therefore meets each inside pixel's own label color.
    */
   label: number
   /**

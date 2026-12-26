@@ -58,10 +58,12 @@ Implemented from Selinger 2003, clean-room. For one crack ring:
      ~0.15 px fat) and a ridge or soft profile falling back to a root-find. The refined positions feed the moment sums,
      the vertex adjustment and the run fitter's samples, so each segment tracks the true anti-aliased edge instead of the
      staircase. Hard edges (no partial pixel) and the image border are left on the lattice. A caller may pass a per-point
-     **set-back**, added along the same normal after the search: the engine sets a stacked base layer's edge back a pixel
-     beneath a sheet painted above it wherever that sheet reaches the base's outline, so the hidden edge follows the
+     **set-back**, added along the same normal after the search: the engine sets a stacked base layer's edge back up to a
+     pixel beneath a sheet painted above it wherever that sheet reaches the base's outline, so the hidden edge follows the
      sheet's true edge at depth instead of coinciding with it. A set-back point is fitted no tighter than a lattice point
-     (σ ½ px) and stays out of the coverage patch below.
+     (σ ½ px) and stays out of the coverage patch below; a chamfer stub beside an edge that shows on fewer than three
+     samples off its chamfers is kept, so no tip is drawn to where a hidden edge would have met another
+     (`RingFit.hidden`, `edgeShows` in `runfit.ts`).
 3. **Vertex adjustment** (`adjust.ts`, §2.3.1) — move each polygon vertex to the least-squares intersection of its two
    incident edge lines, constrained to the unit square around the (possibly refined) vertex.
 4. **Corner analysis** (`smooth.ts`, §2.3.2) — the `alphamax` parameter (from `settings.smoothing`) decides corner vs
@@ -96,10 +98,10 @@ precision) ≈ 8.5` at 512 px, a span admissible only when every sample lies wit
    no σ of its own; it counts as located where it lies within ½ px of the line through the nearest points measured on
    either side, and closing a held run it is held as tightly as they are, or as its distance from their line. Those two
    wider runs are not held where the field reports the pixel outside the corner underlaid (`SignedField.underlaid`):
-   a stacked layer painted between this layer and that label runs its own edge a pixel back from these lattice corners,
-   and an outline drawn along the located edge, further in, would leave it showing. Any other such corner is held at
-   least as loosely as a lattice point, never as a hard edge on the grid. A corner is a polygon vertex (read on the
-   unadjusted polygon) turning at least 45° (inkvec `CORNER_DEGREES`) that `cornerAt` also calls a corner, so
+   a stacked layer painted between this layer and that label may run its own edge a pixel back from these lattice
+   corners, and an outline drawn along the located edge, further in, would leave it showing. Any other such corner is
+   held at least as loosely as a lattice point, never as a hard edge on the grid. A corner is a polygon vertex (read on
+   the unadjusted polygon) turning at least 45° (inkvec `CORNER_DEGREES`) that `cornerAt` also calls a corner, so
    `smoothing` keeps its say; two vertices a chamfer stub apart (≤ 2.5 px, the anti-aliasing's cut across one sharp
    corner, each turning part of the way) are judged as one vertex at the stub's middle, and take one apex where the
    edges beyond the stub meet, the stub dropping out (`tipApex`). On a ring with only two corners the pair may as well

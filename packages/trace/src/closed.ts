@@ -95,6 +95,11 @@ export interface RingFit {
    * stub collapses into it.
    */
   tips?: TipCoverage[]
+  /**
+   * 1 for each ring point set back beneath a sheet painted above it: an edge of
+   * them is where the sheet's cut runs, not one the drawing shows.
+   */
+  hidden?: Uint8Array
 }
 
 /**
@@ -245,6 +250,7 @@ export function ringPolygon(
     extent,
   }
   if (!field) return fit
+  if (setback) fit.hidden = Uint8Array.from(setback, (b) => (b === 0 ? 0 : 1))
   const measuredGeom = measuredOnly(ext, geom, setback)
   const coverage = coveragePatch(ext, measuredGeom, field)
   if (coverage) fit.coverage = coverage
@@ -330,6 +336,7 @@ export function polygonToCommands(
         fit.tips && scale !== 1
           ? fit.tips.map((t) => ({ vertex: t.vertex, patch: { ...t.patch, unit: scale } }))
           : fit.tips,
+      hidden: fit.hidden,
     },
   )
   // A ring too short for a meaningful run fit falls back to the exact lattice.

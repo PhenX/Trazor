@@ -63,22 +63,28 @@ decode (consumer)
   → serialize → analyze → warn                  [svg+engine]     svg
 ```
 
-- **stacked** layering paints regions back-to-front, each layer covering itself plus everything above it, so lower
-  shapes extend underneath and edges never crack. Where a sheet above reaches a lower layer's outline, that stretch of
-  the lower layer's edge is hidden, and it is set back a pixel beneath the sheet (`packages/engine/src/setback.ts`):
-  two coincident anti-aliased edges composite into a seam of the lower color along the sheet's edge, and the hidden
-  stretch needs no precision, so it is fitted loosely. The most connective color — the one whose regions have the largest
-  total perimeter, i.e. that borders the most other regions — is pinned to the bottom as the full-silhouette base (the
-  standard layered-vinyl build: a cartoon's black outline or a flat design's backdrop shows between the colors stacked
-  on it). When other colors come within a fifth of that perimeter the vote cannot tell them apart (a poster's backdrop
-  against its letter fill), so each contender's stack is built and the one whose layers trace the least edge wins;
-  the rest stack by descending area. Paint order sets only which sheet is the base — never the rendered pixels.
-  A region fully enclosed by one other color and buried **two or more** sheets below that surround (a base-colored
-  pupil under the eye white and the face) is relabeled into its surround for the solid base layers, then repainted on
-  top as its own island layer — so the layers below stay whole instead of each carrying a floating hole that would
-  drift out of alignment. A pocket with only one sheet over it keeps its single hole (it weeds and aligns fine). Because
-  a color can then recur (base outline + pupil island), grouped stacked output groups by paint **layer**, not by color,
-  so the two stay separate, correctly-ordered cut layers.
+- **stacked** layering paints regions back-to-front, and where two colors meet the one painted first runs on beneath the
+  other, so edges never crack (`packages/engine/src/sheets.ts`). Its sheet runs on under the whole of a region that lies
+  on it — it holds at least half of that region's border with what is painted below, as a letter's fill does for the
+  lines drawn across it — and laps a few pixels under one it only touches, as the letter's rim does where the lines'
+  tips meet it: an edge drawn beneath another color costs path data and shows wherever the two fits of it part. The
+  first color painted in a connected part of the drawing runs on under all of that part, so a gap between two fits shows
+  that color and not the page. Grouped output, a sheet of vinyl per color, takes whole sheets instead: each runs on
+  under everything above that it reaches, a solid part to lay the others on. Where a sheet above reaches a lower layer's
+  outline, that stretch of the lower layer's edge is hidden, and it is set back beneath the sheet — a pixel, or what a
+  thin line leaves room for (`packages/engine/src/setback.ts`): two coincident anti-aliased edges composite into a seam
+  of the lower color along the sheet's edge, and the hidden stretch needs no precision, so it is fitted loosely. The
+  most connective color — the one whose regions have the largest total perimeter, i.e. that borders the most other
+  regions — is pinned to the bottom as the base (the standard layered-vinyl build: a cartoon's black outline or a flat
+  design's backdrop shows between the colors stacked on it). When other colors come within a fifth of that perimeter the
+  vote cannot tell them apart (a poster's backdrop against its letter fill), so each contender's stack is built and the
+  one whose layers trace the least edge wins; the rest stack by descending area. Paint order sets only which sheet is
+  the base — never the rendered pixels. A region fully enclosed by one other color and buried **two or more** sheets
+  below that surround (a base-colored pupil under the eye white and the face) is relabeled into its surround for the
+  solid base layers, then repainted on top as its own island layer — so the layers below stay whole instead of each
+  carrying a floating hole that would drift out of alignment. A pocket with only one sheet over it keeps its single hole
+  (it weeds and aligns fine). Because a color can then recur (base outline + pupil island), grouped stacked output
+  groups by paint **layer**, not by color, so the two stay separate, correctly-ordered cut layers.
 - **supersampling** (`supersample` > 1, opt-in) traces at an integer multiple of the working size: the preprocessed
   image is enlarged by bicubic interpolation (the smooth resampling Potrace's `mkbitmap -s` applies before a small
   image is traced), so each pixel still gets one color, but on a finer grid — a line a pixel or two wide keeps its
@@ -157,7 +163,7 @@ The parallel unit is chosen per mode, always something whose result is a functio
 
 | Mode       | Unit                                                    | Stays on the coordinator                                           |
 | ---------- | ------------------------------------------------------- | ------------------------------------------------------------------ |
-| stacked    | one cut layer (union flood → rings → curves → SVG)      | the layering plan (order, lifted islands), document assembly       |
+| stacked    | one cut layer (sheet → rings → curves → SVG)            | the layering plan (order, lifted islands), document assembly       |
 | bw         | one ring of the mask (polygon + curve stages)           | threshold, despeckle, ring decomposition, shape assembly, SVG      |
 | cutout     | one boundary chain's fit                                | the crack walk, region assembly, serialization                     |
 | planar     | one edge's fit; one band-merge fit of the ink front end | the rest of the front end, map, sub-pixel, solve, repair, emission |

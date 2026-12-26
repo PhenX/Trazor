@@ -75,6 +75,12 @@ export interface RunFitOptions {
    * guess ({@link bluntEnd}).
    */
   tips?: readonly TipCoverage[]
+  /**
+   * 1 for each ring sample hidden beneath what is painted above it. A stub
+   * beside an edge that hardly shows ({@link edgeShows}) is kept: no tip is
+   * read from where a hidden edge would meet another.
+   */
+  hidden?: Uint8Array
 }
 
 /** The observed coverage around the stub from polygon vertex `vertex` to the next. */
@@ -422,7 +428,7 @@ export function fitClosedRuns(
   // corners joined by a stub a pixel or two long: both take the meeting point
   // of the edges beyond the stub, and the stub's span drops out.
   for (let c = 0; c < cornerVerts.length && cornerVerts.length > 2; c++) {
-    const hit = tipApex(geom, sigma, vertices, n, mv, cornerVerts, c)
+    const hit = tipApex(geom, sigma, vertices, n, mv, cornerVerts, c, opts.hidden)
     if (hit) {
       apexCache.set(cornerVerts[c], hit)
       apexCache.set(cornerVerts[(c + 1) % cornerVerts.length], hit)
@@ -508,7 +514,7 @@ export function fitClosedRuns(
     const cvB = cornerVerts[(c + 1) % 2]
     const window = opts.tips?.find((t) => t.vertex === cvA)?.patch
     if (!window) continue
-    const hit = tipApex(geom, sigma, vertices, n, mv, cornerVerts, c)
+    const hit = tipApex(geom, sigma, vertices, n, mv, cornerVerts, c, opts.hidden)
     if (!hit) continue
     const tipOf = (cv: number): [number, number] => (cv === cvA || cv === cvB ? hit : apex(cv))
     const tipCost = [0]
@@ -706,8 +712,8 @@ function edgeLine(
  * polygon edge no longer than CHAMFER_SPAN — the chamfer the anti-aliasing
  * cut across one sharp corner: the meeting point of the edge before the stub
  * and the edge after it, both fitted without their chamfer samples, when the
- * two turns agree and it lies within the corner allowance of the stub's
- * middle. Otherwise null.
+ * two turns agree, it lies within the corner allowance of the stub's middle
+ * and both edges show ({@link edgeShows}). Otherwise null.
  */
 function tipApex(
   geom: FlatPoints,
@@ -717,6 +723,7 @@ function tipApex(
   mv: number,
   cornerVerts: number[],
   c: number,
+  hidden: Uint8Array | undefined,
 ): [number, number] | null {
   const cvA = cornerVerts[c]
   const cvB = cornerVerts[(c + 1) % cornerVerts.length]
@@ -728,8 +735,11 @@ function tipApex(
   const bx = geom[vb * 2]
   const by = geom[vb * 2 + 1]
   if (Math.hypot(bx - ax, by - ay) > CHAMFER_SPAN) return null
-  const lp = edgeLine(geom, sigma, vertices[(cvA - 1 + mv) % mv], va, n)
-  const ln = edgeLine(geom, sigma, vb, vertices[(cvB + 1) % mv], n)
+  const before = vertices[(cvA - 1 + mv) % mv]
+  const after = vertices[(cvB + 1) % mv]
+  if (!edgeShows(geom, hidden, before, va, n) || !edgeShows(geom, hidden, vb, after, n)) return null
+  const lp = edgeLine(geom, sigma, before, va, n)
+  const ln = edgeLine(geom, sigma, vb, after, n)
   if (!lp || !ln) return null
   // Both corners turn the same way: a tip or a notch, not a step.
   const sx = bx - ax
@@ -748,6 +758,22 @@ function tipApex(
   const mx = (ax + bx) / 2
   const my = (ay + by) / 2
   return Math.hypot(hx - mx, hy - my) <= allowed ? [hx, hy] : null
+}
+
+/**
+ * Whether the ring's edge from sample `a` round to `b` shows enough to be read
+ * as an edge of the drawing: none of its samples is `hidden`, or
+ * EDGE_MIN_SAMPLES of those off its chamfers are not.
+ */
+function edgeShows(
+  geom: FlatPoints,
+  hidden: Uint8Array | undefined,
+  a: number,
+  b: number,
+  n: number,
+): boolean {
+  if (!hidden || edgeSamples(geom, a, b, n, false).every((i) => !hidden[i])) return true
+  return edgeSamples(geom, a, b, n, true).filter((i) => !hidden[i]).length >= EDGE_MIN_SAMPLES
 }
 
 /** Farthest (px) {@link tipApex} takes a tip from its stub's middle. */
@@ -1862,6 +1888,8 @@ interface RingSeg {
   b: number
   /** Whether the join at the segment's start is a corner (else smooth). */
   cornerStart: boolean
+  /** Whether the segment is an edge the drawing shows ({@link edgeShows}). */
+  shows: boolean
   /** Corner apex estimate at the segment's start (corner joins only). */
   apexX: number
   apexY: number
@@ -2562,7 +2590,7 @@ function fitClosedRefit(
       out.push({ type: 'Z' })
       return out
     }
-    for (const d of dp) segs.push(makeSeg(pts, sig, d, false, false, 0, 0, 0, 0))
+    for (const d of dp) segs.push(makeSeg(pts, sig, d, false, false, 0, 0, 0, 0, true))
   } else {
     const apexCache = new Map<number, [number, number]>()
     const apexOf = (cv: number): [number, number] => {
@@ -2602,7 +2630,11 @@ function fitClosedRefit(
       const t0 = forwardTangent(pts, 0)
       const t1 = forwardTangent(pts, pts.length / 2 - 1)
       const dp = spanSegments(pts, sig, splits, t0, t1, opts)
-      dp.forEach((d, k) => segs.push(makeSeg(pts, sig, d, k === 0, true, ax, ay, vax, vay)))
+      const first = vertices[cvA]
+      dp.forEach((d, k) => {
+        const shows = edgeShows(geom, opts.hidden, (first + d.a) % n, (first + d.b) % n, n)
+        segs.push(makeSeg(pts, sig, d, k === 0, true, ax, ay, vax, vay, shows))
+      })
     }
   }
   collapseChamfers(segs)
@@ -2809,7 +2841,8 @@ const CHAMFER_SPAN = 2.5
  * A sharp corner the anti-aliasing cut across comes out of the polygon as two
  * corners joined by a stub a pixel or two long (a star's tip). The stub is
  * the chamfer, not an edge: drop it, and let its neighbours meet in one corner
- * at their intersection, estimated at the stub's midpoint. Mutates `segs`.
+ * at their intersection, estimated at the stub's midpoint — where both show
+ * ({@link edgeShows}). Mutates `segs`.
  */
 function collapseChamfers(segs: RingSeg[]): void {
   for (let guard = 0; guard < segs.length && segs.length > 3; guard++) {
@@ -2826,6 +2859,7 @@ function collapseChamfers(segs: RingSeg[]): void {
       const prev = segs[(k - 1 + segs.length) % segs.length]
       if (!prev.line && !prev.circle) continue
       if (!nxt.line && !nxt.circle) continue
+      if (!prev.shows || !nxt.shows) continue
       hit = k
       break
     }
@@ -2851,6 +2885,7 @@ function makeSeg(
   apexY: number,
   vertX: number,
   vertY: number,
+  shows: boolean,
 ): RingSeg {
   const last = (pts.length >> 1) - 1
   // Leave out the span's apex endpoints (estimates, not samples) and, next to a
@@ -2876,6 +2911,7 @@ function makeSeg(
     a: d.a,
     b: d.b,
     cornerStart,
+    shows,
     apexX,
     apexY,
     vertX,
