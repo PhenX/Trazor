@@ -949,6 +949,28 @@ describe('stage cache (E3)', () => {
     expect(cached.svg).toBe(fresh.svg)
   })
 
+  it('a budget colors may pass is not reused where each color is a part to produce', async () => {
+    const img = sixFields()
+    const cache: StageCache = {}
+    const base = {
+      mode: 'color' as const,
+      segmentation: 'regions' as const,
+      paletteSize: 3,
+      autoPaletteSize: true,
+    }
+    await run(img, base, cache)
+    for (const over of [
+      { groupByColor: true },
+      { layering: 'cutout' as const },
+      { layering: 'nested' as const },
+      {},
+    ]) {
+      const cached = await run(img, { ...base, ...over }, cache)
+      const fresh = await run(img, { ...base, ...over })
+      expect(cached.svg).toBe(fresh.svg)
+    }
+  })
+
   it('switching mode reuses preprocess only when compatible, staying correct', async () => {
     const img = scene()
     const cache: StageCache = {}

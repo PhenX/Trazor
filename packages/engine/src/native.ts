@@ -713,10 +713,20 @@ function preKeyOf(s: VectorizeSettings): string {
   ].join('|')
 }
 
+/**
+ * Whether region growing may keep a visibly distinct color past the budget: the
+ * budget is the engine's own (`autoPaletteSize`) and a color is paint, not a
+ * part to produce as on grouped layers and cutout or nested faces.
+ */
+function keepsVisibleColors(s: VectorizeSettings): boolean {
+  return s.autoPaletteSize && s.layering === 'stacked' && !s.groupByColor
+}
+
 /** Settings that change the quantized + cleaned label map. */
 function palKeyOf(s: VectorizeSettings): string {
   return [
     s.segmentation,
+    s.segmentation === 'regions' && keepsVisibleColors(s) ? 'v' : '-',
     s.paletteSize,
     s.autoPaletteSize,
     s.colorSpace,
@@ -1297,8 +1307,7 @@ async function colorPipeline(
       mergeSizeBias: SEGMENT_SIZE_BIAS,
       minRegionArea: settings.minRegionArea,
       maxRegions: settings.paletteSize,
-      keepVisibleColors:
-        settings.autoPaletteSize && settings.layering === 'stacked' && !settings.groupByColor,
+      keepVisibleColors: keepsVisibleColors(settings),
       mask: opaque,
       scale: settings.supersample,
     })
