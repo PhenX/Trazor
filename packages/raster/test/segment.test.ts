@@ -2,7 +2,7 @@ import type { BinaryMask } from '@trazor/core'
 import { ciede2000, oklabToRgb, rgbToLab } from '@trazor/core'
 import { describe, expect, it } from 'vitest'
 import { segmentRegions, upscaleImage } from '../src/index'
-import { linkTones } from '../src/segment'
+import { toneModes } from '../src/segment'
 import { rasterOf } from './helpers'
 import type { Rgba } from './helpers'
 
@@ -276,21 +276,21 @@ describe('segmentRegions — region growing', () => {
   })
 
   it('raises the budget by nothing for fills the merge joined again', () => {
-    // On an image this small the edges take too many pixels for the floor of
-    // noise-free art, and the two blues, split apart, merge back as
-    // near-duplicates of their size. The budget stays three: the two reds fold.
+    // A flat merge threshold past the 0.04 between the two blues joins them
+    // again once they are split apart, and leaves the two reds, 0.06 apart. The
+    // budget stays three: the two reds fold.
     const image = twoBlues(48, 48, arc)
     paint(image, 4, 36, 44, 46, [0, 0, 0])
     paint(image, 8, 38, 20, 44, MAROON)
     paint(image, 28, 38, 40, 44, BRICK)
     const seg = segmentRegions(upscaleImage(image, 2), {
-      mergeSizeBias: 0.8,
+      mergeThreshold: 0.05,
       minRegionArea: 16,
       maxRegions: 3,
       scale: 2,
       keepVisibleColors: true,
     })
-    expect(seg.paletteHex.toSorted()).toEqual(['#000000', '#151b4e', '#3a0608'])
+    expect(seg.paletteHex.toSorted()).toEqual(['#000000', '#151a52', '#3a0608'])
   })
 
   it('leaves a soft shape of a close color in the field around it', () => {
@@ -311,17 +311,18 @@ describe('segmentRegions — region growing', () => {
   })
 
   it('reads a seam off the width its two fills meet across in most places', () => {
-    // Working pixels at 2×: the blues blend over 6 pixels, 10 between their
-    // exact pixels, a seam; over 12, 16 between, a ramp. The limit is 12.
+    // Working pixels at 2×: the blues blend over 12 pixels, 6 of them between a
+    // quarter and three quarters of the way, a seam; over 16, 8 of them, a ramp.
+    // The limit is 6.
     const opts = { mergeSizeBias: 0.8, minRegionArea: 16, maxRegions: 24, scale: 2 }
     const colors = (ramp: (y: number) => number): string[] =>
       segmentRegions(blueSeam(480, 240, ramp), opts).paletteHex.toSorted()
-    expect(colors(() => 6)).toEqual(['#151a52', '#161f3f'])
-    expect(colors(() => 12)).toHaveLength(1)
+    expect(colors(() => 12)).toEqual(['#151a52', '#161f3f'])
+    expect(colors(() => 16)).toHaveLength(1)
     // A seam along 25 rows in 30, a ramp of 40 pixels along the other five: a seam.
-    expect(colors((y) => (y % 30 < 5 ? 40 : 6))).toEqual(['#151a52', '#161f3f'])
+    expect(colors((y) => (y % 30 < 5 ? 40 : 12))).toEqual(['#151a52', '#161f3f'])
     // The reverse: one marker.
-    expect(colors((y) => (y % 30 < 5 ? 6 : 40))).toHaveLength(1)
+    expect(colors((y) => (y % 30 < 5 ? 12 : 40))).toHaveLength(1)
   })
 
   it('counts no crossing through a third tone', () => {
@@ -374,20 +375,20 @@ describe('segmentRegions — region growing', () => {
         const d = Math.max(dx, dy)
         return d > 2 ? PALE : blend(DEEP, PALE, d / 3)
       })
-    expect(segmentRegions(block(10, 10), SPLIT).paletteHex).toEqual(['#3c5a96', '#3c66a2'])
+    expect(segmentRegions(block(10, 10), SPLIT).paletteHex).toEqual(['#3c5a96', '#3c68a3'])
     expect(segmentRegions(block(9, 11), SPLIT).paletteHex).toEqual(['#3c5a96'])
     const twice = { ...SPLIT, minRegionArea: 16, scale: 2 }
     expect(segmentRegions(upscaleImage(block(12, 12), 2), twice).labels.count).toBe(2)
     expect(segmentRegions(upscaleImage(block(10, 10), 2), twice).labels.count).toBe(1)
   })
 
-  it('reads a seam up to six pixels between the exact pixels of its two fills', () => {
-    // The two blues across a linear ramp: four pixels of it leave six between
-    // the exact pixels on its two sides, five leave seven.
+  it('reads a seam up to three pixels across the middle half of its blend', () => {
+    // The two blues across a linear ramp: of five pixels of it three lie between
+    // a quarter and three quarters of the way, of six four.
     const ramp = (r: number): ReturnType<typeof rasterOf> =>
       painted(120, 80, (x) => blend(PALE, DEEP, clamp01((x - 59 + r) / (r + 1))))
-    expect(segmentRegions(ramp(4), SPLIT).paletteHex).toEqual(['#3c5a96', '#3c68a3'])
-    expect(segmentRegions(ramp(5), SPLIT).labels.count).toBe(1)
+    expect(segmentRegions(ramp(5), SPLIT).paletteHex).toEqual(['#3c5a96', '#3c68a3'])
+    expect(segmentRegions(ramp(6), SPLIT).labels.count).toBe(1)
   })
 
   it('takes the wider width where two fills meet in as many wide places as narrow', () => {
@@ -417,7 +418,7 @@ describe('segmentRegions — region growing', () => {
       if (d === 1) return blend(tones[2], tones[0], 0.5)
       return x >= 90 ? tones[1] : tones[0]
     })
-    expect(segmentRegions(image, SPLIT).paletteHex).toEqual(['#96aac8', '#96b1cf'])
+    expect(segmentRegions(image, SPLIT).paletteHex).toEqual(['#96aac8', '#96b0ce'])
   })
 
   it('splits two fills that differ in chroma alone, or in one channel', () => {
@@ -483,7 +484,7 @@ describe('segmentRegions — region growing', () => {
         return [DEEP[0], DEEP[1] + 4 + Math.floor(k / 3), DEEP[2] + 2 + Math.floor(k / 3)]
       })
     expect(segmentRegions(faded(120), SPLIT).labels.count).toBe(1)
-    expect(segmentRegions(faded(60), SPLIT).paletteHex.slice(0, 2)).toEqual(['#3c5a96', '#3c69a3'])
+    expect(segmentRegions(faded(60), SPLIT).paletteHex.slice(0, 2)).toEqual(['#3c5a96', '#3c68a3'])
   })
 
   it('holds the count to twice the budget, the fills of split markers included', () => {
@@ -791,14 +792,37 @@ describe('segmentRegions — region growing', () => {
     expect(count(seventy, 40)).toBe(64)
   })
 
-  it('still folds shades no eye tells apart, and specks of any color, to meet the budget', () => {
-    // Six flat greys a few ΔE00 apart, each large enough for size-aware merging
-    // to keep: the budget folds neighboring shades until it is met.
-    const greys = rasterOf(360, 60, (x) => okPixel(0.5 + 0.03 * ((x / 60) | 0), 0, 0))
+  /** Six flat grays, each `step` of Oklab lightness from the next. */
+  const sixGrays = (step: number): ReturnType<typeof rasterOf> =>
+    rasterOf(360, 60, (x) => okPixel(0.5 + step * ((x / 60) | 0), 0, 0))
+
+  it('keeps the clean fills of two colors past the budget, up to its ceiling', () => {
+    // Grays a few ΔE00 apart, each a fill of exact pixels: no two of them fold
+    // within twice the budget, and past it they do.
+    const grays = sixGrays(0.03)
     const opts = { mergeSizeBias: 0.8, keepVisibleColors: true }
-    expect(segmentRegions(greys, opts).labels.count).toBe(6)
-    for (const cap of [5, 3, 2]) {
-      expect(segmentRegions(greys, { ...opts, maxRegions: cap }).labels.count).toBe(cap)
+    for (const [cap, kept] of [
+      [5, 6],
+      [3, 6],
+      [2, 4],
+    ]) {
+      expect(segmentRegions(grays, { ...opts, maxRegions: cap }).labels.count).toBe(kept)
+    }
+    expect(segmentRegions(grays, { mergeSizeBias: 0.8, maxRegions: 3 }).labels.count).toBe(3)
+  })
+
+  it('still folds shades no eye tells apart, and specks of any color, to meet the budget', () => {
+    // Two pairs of flat grays, four levels apart in each (0.014), black bars
+    // between them, on a noise-free image, whose merge keeps all four: the budget
+    // folds each pair.
+    const lightness = [0.5, 0.514, 0.6, 0.614]
+    const grays = rasterOf(240, 60, (x) =>
+      x % 60 < 6 ? BLACK : okPixel(lightness[(x / 60) | 0], 0, 0),
+    )
+    const opts = { mergeSizeBias: 0.8, keepVisibleColors: true }
+    expect(segmentRegions(grays, opts).labels.count).toBe(5)
+    for (const cap of [4, 3]) {
+      expect(segmentRegions(grays, { ...opts, maxRegions: cap }).labels.count).toBe(cap)
     }
     // Two vivid fields and two 3×3 dots of other vivid colors: the dots are
     // specks, so the budget folds them together whatever their colors.
@@ -819,9 +843,9 @@ describe('segmentRegions — region growing', () => {
   })
 
   it('stops at the first fold that would show, folding nothing the hard cap would not', () => {
-    // Two large greys a few ΔE00 apart and a 5×5 red block: the hard cap folds
-    // the cheap red block first and repaints it grey; stopping there keeps all
-    // three, rather than going on to fold the greys the hard cap never touched.
+    // Two large grays a few ΔE00 apart and a 5×5 red block: the hard cap folds
+    // the cheap red block first and repaints it gray; stopping there keeps all
+    // three, rather than going on to fold the grays the hard cap never touched.
     const img = rasterOf(120, 60, (x, y) => {
       if (x >= 20 && x < 25 && y >= 20 && y < 25) return okPixel(0.6, 0.2, 0.1)
       return okPixel(x < 60 ? 0.5 : 0.54, 0, 0)
@@ -830,15 +854,16 @@ describe('segmentRegions — region growing', () => {
     expect(segmentRegions(img, opts).labels.count).toBe(3)
     const hard = segmentRegions(img, { ...opts, maxRegions: 2 })
     expect(hard.labels.count).toBe(2)
-    const greys = [hard.labels.data[10 * 120 + 10], hard.labels.data[10 * 120 + 100]]
-    expect(greys[0]).not.toBe(greys[1])
-    expect(greys).toContain(hard.labels.data[22 * 120 + 22])
+    const grays = [hard.labels.data[10 * 120 + 10], hard.labels.data[10 * 120 + 100]]
+    expect(grays[0]).not.toBe(grays[1])
+    expect(grays).toContain(hard.labels.data[22 * 120 + 22])
     const kept = segmentRegions(img, { ...opts, maxRegions: 2, keepVisibleColors: true })
     expect(kept.labels.count).toBe(3)
     // A cap of one leaves no room for the block past twice the cap: it folds,
-    // then the greys, as under the hard cap.
+    // and the grays, two clean fills, stay.
     const one = segmentRegions(img, { ...opts, maxRegions: 1, keepVisibleColors: true })
-    expect(one.labels.count).toBe(1)
+    expect(one.paletteHex).toHaveLength(2)
+    expect(one.labels.data[10 * 120 + 10]).not.toBe(one.labels.data[10 * 120 + 100])
   })
 
   it('leaves the result untouched when the cap is not reached', () => {
@@ -1023,11 +1048,11 @@ describe('segmentRegions — rescuing marker-less thin features', () => {
     expect(paletteL(seg, crease)).toBeLessThan(paletteL(seg, skin) - 0.15)
   })
 
-  it('rescues a grey glyph whose paper is too noisy to be flat, below a dark rim', () => {
-    // A clock numeral under the dial's rim: a 2px grey stroke on white, a black
+  it('rescues a gray glyph whose paper is too noisy to be flat, below a dark rim', () => {
+    // A clock numeral under the dial's rim: a 2px gray stroke on white, a black
     // band above it, and between the two a strip of paper whose compression
     // noise keeps it from flat. A walk up from the stroke crosses that paper to
-    // the black band, but the paper is the stroke's side there: it is a grey
+    // the black band, but the paper is the stroke's side there: it is a gray
     // glyph on white, not a rim between black and white, and survives as its
     // own region.
     const w = 40
@@ -1085,6 +1110,80 @@ describe('segmentRegions — palette colors come from flat interiors', () => {
 function twoBlocks(w: number, h: number): ReturnType<typeof rasterOf> {
   return rasterOf(w, h, (x) => (x < w / 2 ? CORAL : PINK))
 }
+
+describe('segmentRegions — a fill is painted the color most of its flat pixels carry', () => {
+  const OPTS = { mergeSizeBias: 0.8, minRegionArea: 4 }
+  const TEAL = [40, 150, 140]
+  /** The one fill of a 40 × 40 image, `shade` levels over teal in each pixel. */
+  const fill = (shade: (x: number, y: number) => number): string[] =>
+    segmentRegions(
+      rasterOf(40, 40, (x, y) => [...TEAL.map((c) => c + shade(x, y)), 255] as Rgba),
+      OPTS,
+    ).paletteHex
+
+  it('takes the color of more than half of them over the mean', () => {
+    expect(fill((x) => (x < 22 ? 0 : 2))).toEqual(['#28968c'])
+    expect(fill((x) => (x < 18 ? 0 : 2))).toEqual(['#2a988e'])
+  })
+
+  it('takes the mean where no color holds more than half', () => {
+    expect(fill((x) => (x < 20 ? 0 : 2))).toEqual(['#29978d'])
+    expect(fill((x) => (x < 14 ? 0 : x < 27 ? 2 : 4))).toEqual(['#2a988e'])
+  })
+
+  it('takes the mean where that color stands apart from it', () => {
+    // Just over half the fill in teal, the rest a slow ramp away from it: the
+    // teal is 5 ΔE00 from their mean.
+    expect(fill((x) => (x < 21 ? 0 : (x - 20) * 3))).toEqual(['#37a49a'])
+  })
+
+  it('takes the mean of a fill of a few source pixels', () => {
+    /** A `side`² teal square on white, its first `up` rows a shade up, in an image enlarged `scale` times. */
+    const square = (side: number, up: number, scale = 1): string[] =>
+      segmentRegions(
+        rasterOf(40, 40, (x, y) => {
+          if (x < 10 || y < 10 || x >= 10 + side || y >= 10 + side) return [255, 255, 255, 255]
+          return [...TEAL.map((c) => c + (y < 10 + up ? 2 : 0)), 255] as Rgba
+        }),
+        { ...OPTS, scale },
+      ).paletteHex
+    expect(square(12, 3)).toEqual(['#ffffff', '#28968c'])
+    expect(square(7, 3)).toEqual(['#ffffff', '#29978d'])
+    expect(square(16, 5)).toEqual(['#ffffff', '#28968c'])
+    expect(square(16, 5, 2)).toEqual(['#ffffff', '#29968c'])
+  })
+
+  it('gives two fills painted the same color one label', () => {
+    // A teal field cut in two by a black bar, a shade up at its left end and a
+    // shade down at its right one: two means apart, one color most of each carries.
+    const seg = segmentRegions(
+      rasterOf(200, 80, (x) => {
+        if (x >= 97 && x < 103) return [0, 0, 0, 255]
+        return [...TEAL.map((c) => c + (x < 39 ? 5 : x >= 161 ? -5 : 0)), 255] as Rgba
+      }),
+      OPTS,
+    )
+    expect(seg.paletteHex).toEqual(['#28968c', '#000000'])
+    expect(Array.from(seg.counts)).toEqual([194 * 80, 6 * 80])
+    expect(Array.from(seg.paletteRgb)).toEqual([...TEAL, 0, 0, 0])
+    expect(seg.labels.data[190]).toBe(seg.labels.data[10])
+  })
+
+  it('counts the flat pixels of a fill, not its soft rim', () => {
+    // A 14² teal square, its first five rows a shade up, that fades to white
+    // over six pixels: half of it and more is rim.
+    const { paletteHex } = segmentRegions(
+      rasterOf(40, 40, (x, y) => {
+        const out = Math.max(13 - x, 13 - y, x - 26, y - 26, 0)
+        const t = Math.min(1, out / 6)
+        const up = y < 18 ? 2 : 0
+        return [...TEAL.map((c) => Math.round((c + up) * (1 - t) + 255 * t)), 255] as Rgba
+      }),
+      OPTS,
+    )
+    expect(paletteHex).toEqual(['#ffffff', '#28968c'])
+  })
+})
 
 describe('segmentRegions — size-aware merge (SRM)', () => {
   it('is byte-identical to the flat threshold when off (default and explicit 0)', () => {
@@ -1442,46 +1541,279 @@ describe('segmentRegions — near-duplicate consolidation', () => {
   })
 })
 
-describe('linkTones', () => {
-  // Every pair compared, a tone numbered by its first color.
-  const pairwise = (lab: Float64Array, link: number): number[] => {
-    const count = lab.length / 3
-    const tone = Array.from({ length: count }, (_, i) => i)
-    const find = (x: number): number => (tone[x] === x ? x : (tone[x] = find(tone[x])))
-    for (let i = 0; i < count; i++) {
-      for (let j = i + 1; j < count; j++) {
-        const d = Math.hypot(
-          lab[i * 3] - lab[j * 3],
-          lab[i * 3 + 1] - lab[j * 3 + 1],
-          lab[i * 3 + 2] - lab[j * 3 + 2],
-        )
-        const a = find(i)
-        const b = find(j)
-        if (d < link && a !== b) tone[Math.max(a, b)] = Math.min(a, b)
-      }
-    }
-    return tone.map((_, i) => find(i))
+describe('segmentRegions — clean fills of an image that is not noise-free', () => {
+  const OPTS = { mergeSizeBias: 0.8, minRegionArea: 4 }
+  const W = 180
+  const H = 120
+
+  /**
+   * A drawing in grays on the upper 80 rows, `tone` the Oklab lightness of each
+   * pixel, over 40 rows of brown grain, which keep the image from reading as
+   * noise-free. Where `marked` holds, the gray strays a level either way, so no
+   * pixel there equals its four neighbors.
+   */
+  const drawing = (
+    tone: (x: number, y: number) => number,
+    marked: (x: number, y: number) => boolean = () => false,
+  ): ReturnType<typeof rasterOf> =>
+    rasterOf(W, H, (x, y) => {
+      const odd = (x + y) % 2
+      if (y >= 80) return [140 + 6 * odd, 90 + 5 * odd, 60 - 4 * odd, 255]
+      const [r, g, b] = okPixel(tone(x, y), 0, 0)
+      const d = marked(x, y) ? 2 * odd - 1 : 0
+      return [r + d, g + d, b + d, 255]
+    })
+  /** Repaints the rows of {@link drawing} over the grain, `gray` the level of each column. */
+  const paintGray = (image: ReturnType<typeof rasterOf>, gray: (x: number) => number): void => {
+    for (let x = 0; x < W; x++) paint(image, x, 0, x + 1, 80, [gray(x), gray(x), gray(x)])
+  }
+  /** The color each of `points` is painted. */
+  const colorAt = (image: ReturnType<typeof rasterOf>, ...points: [number, number][]): string[] => {
+    const seg = segmentRegions(image, OPTS)
+    return points.map(([x, y]) => seg.paletteHex[seg.labels.data[y * W + x]])
   }
 
-  it('links what a comparison of every pair links, whatever the order of the colors', () => {
+  it('keeps two of them apart under the noise floor', () => {
+    // Two grays 0.025 apart, side by side: two fills of exact pixels are two
+    // colors, two a level of noise marks everywhere are one the noise split.
+    const tone = (x: number): number => (x < 90 ? 0.5 : 0.525)
+    const [a, b] = colorAt(drawing(tone), [20, 40], [160, 40])
+    expect(a).not.toBe(b)
+    const [c, d] = colorAt(
+      drawing(tone, () => true),
+      [20, 40],
+      [160, 40],
+    )
+    expect(c).toBe(d)
+  })
+
+  it('joins two stretches of one that compression left a few levels apart', () => {
+    // Parted by a black bar, 0.01 apart, then 0.02.
+    const tone =
+      (step: number) =>
+      (x: number): number =>
+        x < 85 ? 0.5 : x < 95 ? 0 : 0.5 + step
+    const [a, b] = colorAt(drawing(tone(0.01)), [20, 40], [160, 40])
+    expect(a).toBe(b)
+    const [c, d] = colorAt(drawing(tone(0.02)), [20, 40], [160, 40])
+    expect(c).not.toBe(d)
+  })
+
+  it('reads a fill as clean from a quarter of its flat pixels exact', () => {
+    // Fields of 80 × 80 on either side of a black bar, 0.025 apart, a level of
+    // noise over each but for a block at its center: 38 × 38 of 6400 pixels
+    // exact, then 42 × 42.
+    const tone = (x: number): number => (x < 80 ? 0.5 : x < 100 ? 0 : 0.525)
+    const block =
+      (half: number) =>
+      (x: number, y: number): boolean =>
+        Math.max(Math.abs((x % 100) - 39.5), Math.abs(y - 39.5)) > half
+    const [a, b] = colorAt(drawing(tone, block(20)), [5, 40], [175, 40])
+    expect(a).toBe(b)
+    const [c, d] = colorAt(drawing(tone, block(22)), [5, 40], [175, 40])
+    expect(c).not.toBe(d)
+  })
+
+  it('takes none into a region that has moved away from it since the round began', () => {
+    // Three grays 0.012 apart in a row, each two parted by a column of another
+    // shade: the wide one takes in the middle one, and stands 0.02 from the
+    // last by then.
+    const tone = (x: number): number =>
+      x === 100 || x === 140 ? 0.45 : x < 100 ? 0.5 : x < 140 ? 0.512 : 0.524
+    const [a, b, c] = colorAt(drawing(tone), [40, 40], [120, 40], [160, 40])
+    expect(a).toBe(b)
+    expect(c).not.toBe(a)
+  })
+
+  it('joins a region to the nearest of the colors it matches', () => {
+    // Fields parted by black bars: a wide gray, a narrower one 0.018 lighter,
+    // and a patch within the floor of both, nearer the second.
+    const tone = (x: number): number =>
+      x < 90 ? 0.5 : x < 96 ? 0 : x < 146 ? 0.518 : x < 152 ? 0 : 0.512
+    const [a, b, c] = colorAt(drawing(tone), [40, 40], [120, 40], [170, 40])
+    expect(a).not.toBe(b)
+    expect(c).toBe(b)
+  })
+
+  it('reads the fills of a split marker as clean, whatever share of them is exact', () => {
+    // Two grays 0.025 apart that blend over a pixel seed one marker. One block
+    // of 12 × 12 in four is exact, the others a level of noise over them: a
+    // sixth of either fill.
+    const tone = (x: number): number => (x < 90 ? 0.5 : x === 90 ? 0.5125 : 0.525)
+    const marked = (x: number, y: number): boolean => ((x / 12) & 1) === 1 || ((y / 12) & 1) === 1
+    const [a, b] = colorAt(drawing(tone, marked), [20, 40], [160, 40])
+    expect(a).not.toBe(b)
+  })
+
+  it('reads none in a region its flat core does not speak for', () => {
+    // Two fields 0.025 apart on either side of a black bar, each a checkerboard
+    // of steps past the flat threshold around a block of 14 × 14 exact pixels, a
+    // fortieth of the field.
+    const tone = (x: number, y: number): number => {
+      if (x >= 85 && x < 95) return 0
+      const plain = Math.abs((x < 85 ? x : x - 95) - 42) < 7 && Math.abs(y - 40) < 7
+      return (x < 85 ? 0.5 : 0.525) + (plain ? 0 : 0.015 * (2 * ((x + y) % 2) - 1))
+    }
+    const [a, b] = colorAt(drawing(tone), [42, 40], [137, 40])
+    expect(a).toBe(b)
+  })
+
+  it('judges them on their flat cores, not on the rims they gathered', () => {
+    // Two strips 0.022 apart, side by side, one fading into white over four
+    // pixels and the other into black: the pixels of the ramp each gathers
+    // bring their means within 0.01.
+    const tone = (x: number): number => {
+      if (x < 66) return 1
+      if (x < 70) return 1 - 0.1 * (x - 65)
+      if (x < 90) return 0.5
+      if (x < 110) return 0.522
+      return x < 114 ? 0.522 * (1 - (x - 109) / 5) : 0
+    }
+    const [a, b] = colorAt(drawing(tone), [80, 40], [100, 40])
+    expect(a).not.toBe(b)
+  })
+
+  it('counts the exact pixels of all the pieces a fill was joined from', () => {
+    // Two pieces of one gray, 48 exact pixels each, a row of another shade
+    // between them, beside a field 0.025 lighter: neither piece is a clean fill,
+    // and the fill they make is.
+    const tone = (x: number, y: number): number => {
+      if (x >= 60) return 0.525
+      return x < 50 || y < 30 || y > 46 ? 0 : y === 38 ? 0.475 : 0.5
+    }
+    const [a, b, c] = colorAt(drawing(tone), [54, 34], [54, 42], [120, 40])
+    expect(a).toBe(b)
+    expect(a).not.toBe(c)
+  })
+
+  it('takes two near-blacks no eye tells apart for one ink, parted or blended', () => {
+    // Levels 10 and 15 stand 0.024 apart, past the flat threshold, and 0.9
+    // ΔE00; 10 and 16, 1.1 ΔE00. A light bar parts them, then a pixel of blend.
+    const parted =
+      (level: number) =>
+      (x: number): number =>
+        x < 85 ? 10 : x < 95 ? 200 : level
+    const blended =
+      (level: number) =>
+      (x: number): number =>
+        x < 90 ? 10 : x === 90 ? Math.round((10 + level) / 2) : level
+    const colors = (gray: (x: number) => number): string[] => {
+      const image = drawing(() => 0)
+      paintGray(image, gray)
+      return colorAt(image, [20, 40], [160, 40])
+    }
+    for (const scene of [parted, blended]) {
+      const [a, b] = colors(scene(15))
+      expect(a).toBe(b)
+      const [c, d] = colors(scene(16))
+      expect(c).not.toBe(d)
+    }
+  })
+
+  it('reads two fills in a marker where the shades between them hold under a tenth of either', () => {
+    // Levels 99 and 107, 0.028 apart, that blend over a pixel, with a patch of
+    // each of three shades on the way from one to the other: 18 × 18 exact
+    // pixels of each, then 38 × 38, where a fill holds some 5000.
+    const scene = (side: number): ReturnType<typeof rasterOf> => {
+      const image = drawing(() => 0)
+      const field = (x0: number, x1: number, y0: number, y1: number, level: number): void =>
+        paint(image, x0, y0, x1, y1, [level, level, level])
+      field(0, 90, 0, 80, 99)
+      field(90, 91, 0, 80, 103)
+      field(91, W, 0, 80, 107)
+      field(5, 5 + side, 20, 20 + side, 101)
+      field(5 + side, 5 + 2 * side, 20, 20 + side, 103)
+      field(120, 120 + side, 20, 20 + side, 105)
+      return image
+    }
+    const [a, b] = colorAt(scene(20), [88, 40], [175, 40])
+    expect(a).not.toBe(b)
+    const [c, d] = colorAt(scene(40), [88, 40], [175, 40])
+    expect(c).toBe(d)
+  })
+
+  it('leaves a flat merge threshold as it is', () => {
+    const tone = (x: number): number => (x < 85 ? 0.5 : x < 95 ? 0 : 0.53)
+    const seg = segmentRegions(drawing(tone), { mergeThreshold: 0.04, minRegionArea: 4 })
+    expect(seg.labels.data[40 * W + 160]).toBe(seg.labels.data[40 * W + 20])
+  })
+})
+
+describe('toneModes', () => {
+  /** Grays at the given lightnesses, each carried by `weight` pixels. */
+  const tonesOf = (grays: [lightness: number, weight: number][]): number[] =>
+    Array.from(
+      toneModes(
+        Float64Array.from(grays.flatMap(([L]) => [L, 0, 0])),
+        Float64Array.from(grays, ([, weight]) => weight),
+        0.01,
+        0.1,
+      ),
+    )
+
+  it('keeps the steps of a gradient, which hold as many pixels each, one tone', () => {
+    const steps = Array.from({ length: 20 }, (_, i): [number, number] => [0.4 + i * 0.004, 100])
+    expect(new Set(tonesOf(steps)).size).toBe(1)
+  })
+
+  it('parts two fills whose shades thin out between them', () => {
+    // Fills 0.024 apart, each with the shades compression leaves around it.
+    const tones = tonesOf([
+      [0.5, 1000],
+      [0.504, 90],
+      [0.508, 12],
+      [0.512, 4],
+      [0.516, 12],
+      [0.52, 90],
+      [0.524, 1000],
+    ])
+    expect(tones[1]).toBe(tones[0])
+    expect(tones[5]).toBe(tones[6])
+    expect(tones[6]).not.toBe(tones[0])
+  })
+
+  it('leaves two peaks one tone when the valley holds a tenth of the lower one', () => {
+    const between = (weight: number): number[] =>
+      tonesOf([
+        [0.5, 1000],
+        [0.508, weight],
+        [0.516, 500],
+      ])
+    expect(new Set(between(50)).size).toBe(1)
+    expect(new Set(between(49)).size).toBe(2)
+  })
+
+  it('leaves colors farther apart than the link apart, and names a tone by its peak', () => {
+    expect(
+      tonesOf([
+        [0.5, 10],
+        [0.504, 30],
+        [0.6, 20],
+      ]),
+    ).toEqual([1, 1, 2])
+  })
+
+  it('finds the same tones whatever the order of the colors', () => {
     let seed = 7
     const random = (): number => {
       seed = (seed * 1103515245 + 12345) & 0x7fffffff
       return seed / 0x7fffffff
     }
-    for (let round = 0; round < 200; round++) {
-      // Colors in a box a few links across: chains, lone colors and several tones.
+    for (let round = 0; round < 100; round++) {
       const count = 2 + Math.floor(random() * 40)
-      const span = 0.01 + random() * 0.08
-      const lab = new Float64Array(count * 3)
-      for (let i = 0; i < lab.length; i++) lab[i] = random() * span
-      expect(Array.from(linkTones(lab, 0.01))).toEqual(pairwise(lab, 0.01))
+      const lab = Float64Array.from({ length: count * 3 }, () => random() * 0.05)
+      // No two colors weigh the same, so no tie is left to the order.
+      const weight = Float64Array.from({ length: count }, (_, i) => 1 + random() * 100 + i / 1e6)
+      const order = Array.from({ length: count }, (_, i) => i).toSorted(() => random() - 0.5)
+      const shuffled = toneModes(
+        Float64Array.from(order.flatMap((i) => [lab[i * 3], lab[i * 3 + 1], lab[i * 3 + 2]])),
+        Float64Array.from(order, (i) => weight[i]),
+        0.01,
+        0.1,
+      )
+      const back = new Array<number>(count)
+      order.forEach((i, at) => (back[i] = order[shuffled[at]]))
+      expect(back).toEqual(Array.from(toneModes(lab, weight, 0.01, 0.1)))
     }
-  })
-
-  it('chains colors each within the link of the next into one tone', () => {
-    // Lightness out of order: the middle color comes last.
-    const lab = Float64Array.of(0.5, 0, 0, 0.516, 0, 0, 0.508, 0, 0, 0.6, 0, 0)
-    expect(Array.from(linkTones(lab, 0.01))).toEqual([0, 0, 0, 3])
   })
 })

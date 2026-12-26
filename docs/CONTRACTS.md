@@ -377,7 +377,7 @@ export interface SegmentOptions {
   mergeSizeBias?: number // 0..1; >0 = size-aware merge (SRM): tolerance shrinks as regions grow, keeping close-but-distinct large colors apart; 0/absent = byte-identical to mergeThreshold
   minRegionArea?: number // regions below this (px) fold into their most similar neighbor; default 16
   maxRegions?: number // cap: fold pairs by least added squared color error (Ward) until met; 0 = none
-  keepVisibleColors?: boolean // the cap stops at the first (cheapest) fold of a pair ≥ 10 ΔE00 apart, neither a speck (< 16 source px), once at most 2 × maxRegions remain, or 64 for a budget of 24 and more (never over 64); the count may stay above maxRegions. Off = hard cap (default)
+  keepVisibleColors?: boolean // the cap stops at the first (cheapest) fold of a pair ≥ 10 ΔE00 apart, or of two clean fills ≥ `flatThreshold` apart, neither a speck (< 16 source px), once at most 2 × maxRegions remain, or 64 for a budget of 24 and more (never over 64); the count may stay above maxRegions. Off = hard cap (default)
   mask?: BinaryMask | null // only in-mask pixels segmented; others get -1
   scale?: number // working pixels per source pixel (supersampling, default 1): gradient read a source pixel apart; sizes/widths in source pixels
 }
@@ -433,24 +433,27 @@ export function fitRegionGradients(
 - A marker that holds two fills of the drawing is split into them. Two fills
   under twice `flatThreshold` apart can meet across an anti-aliased boundary
   whose every step stays under the threshold, and seed one marker. A fill is a
-  tone of the marker's exact pixels (gradient 0; exact colors linked at half
-  `flatThreshold`, so a gradient's bands are one tone) of at least 64 source
-  pixels, `flatThreshold` from the marker's other fills and where the merge
-  would keep the two apart: no closer than its near-duplicate floor, and
-  1.5 ΔE00 apart (Oklab spreads the darkest values: the near-blacks of one
-  black are one ink). Where the fills hold at least half the marker and meet
-  across at most 6 source pixels (the median run, along rows and columns,
-  between an exact pixel of one fill and the next exact pixel, of another, with
-  no exact pixel of a third tone between; the upper of the two middle runs of
-  an even count), each fill's pixels (within half `flatThreshold` of it) become
-  markers by 4-connected component, a component with no exact pixel left out,
-  and the marker's other pixels go to the flood — and to the rescue before it
-  where they form a piece under 64 source pixels. A marker of more than 512
-  exact colors is continuous tone and is not read; 255 fills are numbered in
-  one marker. The evidence is exact pixels: a lossy copy (its median run is 9 to
-  18 pixels at its own size) or one enlarged 2× by a cubic or a windowed sinc
-  beforehand (7 to 9) keeps its fills fused, and so does a fill that holds no 64
-  exact pixels (a band under 4 to 6 pixels wide, a disc under 12 to 14 across).
+  tone of the marker's exact pixels (gradient 0), of at least 64 source pixels
+  and `flatThreshold` from the marker's other fills. The tones are the peaks of
+  the exact colors' density (`toneModes`; ToMATo, Chazal et al. 2013): colors
+  within half `flatThreshold` of each other join, two peaks staying apart where
+  the valley between them holds under a tenth of the lower one, so a gradient's
+  bands are one tone and the shades compression leaves around two fills do not
+  bridge them. Where the fills hold at least half the marker and meet across at
+  most 3 source pixels (along rows and columns, between an exact pixel of one
+  fill and the next exact pixel, of another, the pixels between a quarter and
+  three quarters of the way from the one color to the other; the median, the
+  upper of the two middle ones of an even count), each fill's pixels (within half
+  `flatThreshold` of it) become markers by 4-connected component, a component
+  with no exact pixel left out, and the marker's other pixels go to the flood —
+  and to the rescue before it where they form a piece under 64 source pixels. A
+  marker of more than 512 exact colors is continuous tone and is not read; 255
+  fills are numbered in one marker. The evidence is exact pixels: a fill that
+  holds no 64 of them stays fused — a band under 4 to 6 pixels wide or a disc
+  under 12 to 14 across on a clean render, under about 8 and 26 on a JPEG of
+  quality 60 to 85 (24 and 30 to 36 with an outline around it) — and so do two
+  hues of a copy whose color, stored at half resolution, turns over 4 to 8
+  pixels.
   With `keepVisibleColors`, the cap counts
   `maxRegions` plus the colors the split markers hold beyond one each once the
   merge is done (the regions their fills ended up in, less one per set of
@@ -491,11 +494,13 @@ export function fitRegionGradients(
   borders keeps the round's distance — then consolidates non-adjacent
   near-duplicates globally (means within the merge's near-duplicate floor in Oklab,
   or rendered colors under 1.5 ΔE00 — Oklab spreads the darkest values, so a
-  dithered black and a flat one are one color); `maxRegions` caps the count — pairs fold by least
+  dithered black and a flat one are one color), each joining the nearest color it
+  matches; `maxRegions` caps the count — pairs fold by least
   added squared color error (Ward 1963: |A|·|B|/(|A|+|B|)·ΔE²) until it is met,
   so a budget spends its damage on the smallest, closest regions first; with
   `keepVisibleColors` the cap stops at the first fold that would join a pair
-  ≥ 10 ΔE00 apart, neither a speck (< 16 source pixels), once the count is
+  ≥ 10 ΔE00 apart, or two clean fills (below) at least `flatThreshold` apart,
+  neither a speck (< 16 source pixels), once the count is
   within twice the budget and 64 — or within 64 for a budget of 24 and more,
   the illustration profile's `paletteSize`, which the recommender gives rich
   color whatever the drawing holds — and the count stays above the budget: its
@@ -516,12 +521,25 @@ export function fitRegionGradients(
   ink. A pupil or a star a few pixels across keeps its color. A union hands the
   votes of the region it drops to the one it keeps when that one has none, or
   only the weaker kind, so a region can carry the votes of a fragment it took in.
+- With `mergeSizeBias > 0`, two clean fills are judged on the means of their flat
+  cores alone, whatever their sizes: they merge under 0.015 Oklab (the smaller
+  of that and the near-duplicate floor), are consolidated under that or 1 ΔE00,
+  and one is not taken in on the distance its round began with. A clean fill is a
+  region whose flat core speaks for it and holds at least 64 source pixels and a
+  quarter of itself in exact pixels, all of a split marker's fill counting as
+  exact:
+  compression leaves such pixels where a block of a fill holds nothing else, and
+  moves the mean of that block by half a quantization step at most.
 - After the merge, a seam a third region captured goes back to the two regions
   it separates (`returnSeamPixels`), and a thin band of blend colors grown along
   a soft edge dissolves into the two it runs between, while a hair running
   across one field from outline to outline goes to the outline whose ink it is
   (`dissolveBlendBands`); a region those passes empty is dropped and the labels
-  renumbered in order, so they stay compact.
+  renumbered in order, so they stay compact. Last, a region more than half of
+  whose flat pixels carry one color, 64 source pixels of it or more, is painted
+  that color where it is under 1.5 ΔE00 from its own (`paintLeadColors`; Boyer &
+  Moore 1981): a mean takes in the slight shades of a fill. Regions painted one
+  color end up one label.
 - On an image enlarged `scale` times (supersampling), every size and width is
   read in source pixels — a flat core's minimum, the size-aware merge bound,
   the rescue's reach and rim allowance, a seam run, a blend band — so an

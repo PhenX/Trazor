@@ -97,12 +97,14 @@ export interface SegmentOptions {
   maxRegions?: number
   /**
    * Stop the `maxRegions` cap at the first fold an eye would see: when the
-   * cheapest fold left joins two regions at least `CAP_VISIBLE_DE00` apart,
-   * neither of them a speck, the cap stops and the count stays above it — never
-   * above twice `maxRegions`, or `CAP_VISIBLE_LIMIT` for a budget of
-   * `CAP_RICH_BUDGET` and more, past which it folds on as the hard cap does. Its folds are a prefix of the hard cap's own. The
-   * colors a marker split into its fills holds beyond one are the drawing's and
-   * raise the cap by as many, within that same bound. Off, the cap is hard.
+   * cheapest fold left joins two regions at least `CAP_VISIBLE_DE00` apart, or
+   * two clean fills at least `flatThreshold` apart, neither of them a speck,
+   * the cap stops and the count stays above it — never above twice
+   * `maxRegions`, or `CAP_VISIBLE_LIMIT` for a budget of `CAP_RICH_BUDGET` and
+   * more, past which it folds on as the hard cap does. Its folds are a prefix
+   * of the hard cap's own. The colors a marker split into its fills holds
+   * beyond one are the drawing's and raise the cap by as many, within that same
+   * bound. Off, the cap is hard.
    */
   keepVisibleColors?: boolean
   /** Only in-mask pixels (`data[i] !== 0`) are segmented; the rest get label -1. */
@@ -137,7 +139,8 @@ const DEFAULT_MIN_AREA = 16
  * Oklab ΔE two *large* regions must be within to merge under size-aware merging
  * — the near-duplicate floor the per-region bound decays toward as |R| → ∞.
  * ~JND, matching the quantizer's `autoK` centroid-merge distance, so a genuine
- * dominant-color difference above it always survives.
+ * dominant-color difference above it always survives. Two clean fills go by
+ * `CLEAN_FLOOR`.
  */
 const SRM_FLOOR = 0.03
 
@@ -162,6 +165,25 @@ const PRISTINE_FLOOR = 0.005
  */
 const EXACT_FILL_MIN = 64
 
+/**
+ * Share of a region's flat core that must be exact (or lie in a fill
+ * `splitExactFills` found) for the region to be a clean fill: one whose core's
+ * mean is the color the drawing painted, whatever compression did elsewhere.
+ */
+const CLEAN_SHARE = 0.25
+
+/**
+ * Merge floor between two clean fills of an image that is not noise-free. A
+ * lossy copy shifts the mean of a fill's block by half a quantization step at
+ * most: under 0.005 in Oklab for 99 fills in 100 at JPEG quality 75, so that
+ * two stretches of one fill lie within 0.01 of each other, and up to 0.018 at
+ * quality 40, where they can stay two colors.
+ */
+const CLEAN_FLOOR = 0.015
+
+/** CIEDE2000 from which two clean fills are two colors: the just noticeable difference. */
+const CLEAN_DE00 = 1
+
 /** Exact colors past which a marker is continuous tone and is not read for fills. */
 const EXACT_COLORS_MAX = 512
 
@@ -169,14 +191,22 @@ const EXACT_COLORS_MAX = 512
 const FILLS_MAX = 255
 
 /**
- * Widest transition between two exact fills of one marker, in source pixels,
- * that is their seam. An anti-aliased boundary a pixel wide measures 3 to 5
- * between the exact pixels on its two sides (7 to 10 working pixels enlarged
- * 2×, where the cubic spreads it and a pixel beside it is no longer equal to
- * its neighbors). Across a wider one a soft shape fades into its field, and
- * the two stay one marker.
+ * Valley between two peaks of a marker's exact colors, as a share of the lower
+ * peak, under which they are two tones (`toneModes`). The steps of a gradient
+ * hold about as many pixels each and stay one tone; the shades compression
+ * leaves around two fills thin out between them.
  */
-const SEAM_MAX_WIDTH = 6
+const TONE_VALLEY = 0.1
+
+/**
+ * Widest transition between two exact fills of one marker, in source pixels,
+ * that is their seam: the pixels between a quarter and three quarters of the
+ * way from one color to the other, 1 or 2 of an anti-aliased boundary. Across a
+ * wider one a soft shape fades into its field, and the two stay one marker; so
+ * do two hues of a lossy copy whose color, stored at half resolution, takes 4
+ * to 8 pixels to turn from one to the other.
+ */
+const SEAM_MAX_RISE = 3
 
 /**
  * Share of a marker's pixels its fills must hold for it to be split. One
@@ -246,11 +276,9 @@ const CAP_VISIBLE_LIMIT = 64
 /**
  * Budget from which the count may stay up to `CAP_VISIBLE_LIMIT`: the
  * illustration profile's, which the recommender gives rich color whatever the
- * drawing holds (a cartoon of sixty visibly distinct colors and one of thirty
- * get the same), so twice it is no measure of the drawing. A budget under it is
+ * drawing holds, so twice it is no measure of the drawing. A smaller budget is
  * most often the count of a clean drawing's flat colors, and the colors past
- * twice such a count are rim blends about a pixel wide (on flags of 4 and of 16
- * flat colors, 26 of the 28 a ceiling of 64 would add).
+ * twice such a count are rim blends about a pixel wide.
  */
 const CAP_RICH_BUDGET = getProfile('illustration').patch.paletteSize ?? Infinity
 
@@ -381,39 +409,71 @@ interface MarkerStat {
 }
 
 /**
- * Single linkage of colors (Sneath 1957): two of the Oklab triples in `lab`
- * are one tone when a chain of colors, each within `link` of the next, joins
- * them. Returns each color's tone, numbered by the tone's first color. Two
- * colors within `link` are within it in lightness, so each is compared with
- * those that follow it by lightness up to there.
+ * The tones of a marker's exact colors: the peaks of their density, found by
+ * mode-seeking on a neighborhood graph (ToMATo, Chazal, Guibas, Oudot & Skraba
+ * 2013). `lab` holds the colors as Oklab triples and `weight` how many pixels
+ * carry each; a color's density is the weight within half `link` of it. Taken
+ * from the densest down, a color joins the tone of the densest one within
+ * `link` of it, or starts a tone; where it lies within `link` of two, they are
+ * one tone unless the density there, the valley between them, is under `valley`
+ * of the lower peak's. Returns each color's tone, as the index of the tone's peak. Of
+ * equal densities the color more pixels carry comes first, then the lower index.
  */
-export function linkTones(lab: Float64Array, link: number): Int32Array {
-  const count = lab.length / 3
-  const tone = new Int32Array(count)
-  for (let i = 0; i < count; i++) tone[i] = i
-  const find = (x: number): number => {
-    let r = x
-    while (tone[r] !== r) r = tone[r]
-    tone[x] = r
-    return r
+export function toneModes(
+  lab: Float64Array,
+  weight: Float64Array,
+  link: number,
+  valley: number,
+): Int32Array {
+  const count = weight.length
+  const near = (i: number, j: number, reach: number): boolean => {
+    const dL = lab[i * 3] - lab[j * 3]
+    const dA = lab[i * 3 + 1] - lab[j * 3 + 1]
+    const dB = lab[i * 3 + 2] - lab[j * 3 + 2]
+    return dL * dL + dA * dA + dB * dB < reach * reach
   }
-  const byLightness = Array.from(tone).toSorted((a, b) => lab[a * 3] - lab[b * 3] || a - b)
-  for (let s = 0; s < count; s++) {
-    const i = byLightness[s]
-    for (let u = s + 1; u < count; u++) {
-      const j = byLightness[u]
-      const dL = lab[j * 3] - lab[i * 3]
-      if (dL >= link) break
-      const dA = lab[j * 3 + 1] - lab[i * 3 + 1]
-      const dB = lab[j * 3 + 2] - lab[i * 3 + 2]
-      if (dL * dL + dA * dA + dB * dB >= link * link) continue
-      const a = find(i)
-      const b = find(j)
-      if (a !== b) tone[Math.max(a, b)] = Math.min(a, b)
+  const density = Float64Array.from(weight)
+  for (let i = 0; i < count; i++) {
+    for (let j = i + 1; j < count; j++) {
+      if (!near(i, j, link / 2)) continue
+      density[i] += weight[j]
+      density[j] += weight[i]
     }
   }
-  for (let i = 0; i < count; i++) tone[i] = find(i)
-  return tone
+  const byDensity = Array.from(weight, (_, i) => i).toSorted(
+    (a, b) => density[b] - density[a] || weight[b] - weight[a] || a - b,
+  )
+  const rank = new Int32Array(count)
+  for (let s = 0; s < count; s++) rank[byDensity[s]] = s
+  const peak = new Int32Array(count).fill(-1)
+  const find = (x: number): number => {
+    let r = x
+    while (peak[r] !== r) r = peak[r]
+    peak[x] = r
+    return r
+  }
+  for (let s = 0; s < count; s++) {
+    const i = byDensity[s]
+    peak[i] = i
+    let own = i
+    for (let u = 0; u < s; u++) {
+      const j = byDensity[u]
+      if (!near(i, j, link)) continue
+      const other = find(j)
+      if (own === i) {
+        // The first tone met is the densest color's within `link`.
+        peak[i] = other
+        own = other
+        continue
+      }
+      own = find(own)
+      if (other === own) continue
+      const [low, high] = rank[own] > rank[other] ? [own, other] : [other, own]
+      if (density[i] >= valley * density[low]) peak[low] = high
+    }
+  }
+  for (let i = 0; i < count; i++) peak[i] = find(i)
+  return peak
 }
 
 /**
@@ -422,27 +482,20 @@ export function linkTones(lab: Float64Array, link: number): Int32Array {
  * `flatThreshold`, every step from one source pixel to the next can stay under
  * it, so the flat pixels of one fill reach the other's, and both grow as one
  * marker painted their mean. A fill is told by its exact pixels (equal to their
- * four neighbors, gradient 0): a marker's exact colors link into tones (single
- * linkage at half `flatThreshold`, so the bands of a gradient chain into one),
- * and the tones of at least `EXACT_FILL_MIN` source pixels that stand
- * `flatThreshold` apart are its fills, where the merge would keep them apart:
- * no closer than its near-duplicate `floor`, and `SAME_INK_DE00` apart in
- * CIEDE2000 (Oklab spreads the darkest values, and the near-blacks of one
- * black are one ink). With two or more that hold `FILL_SHARE_MIN` of the
- * marker and meet across a transition of at most `SEAM_MAX_WIDTH` source
- * pixels (the median run of the marker's pixels between an exact pixel of one
- * fill and the next exact pixel, of another, along a row or a column), the
- * marker becomes the 4-connected components of the pixels within half
- * `flatThreshold` of each fill, each component with an exact pixel a marker.
- * Its other pixels, the seams and any shading, go back to the flood; a piece
- * of them under `RELEASED_MIN` source pixels, a small third tone, to the
- * rescue first.
+ * four neighbors, gradient 0), which a lossy copy keeps wherever a block of a
+ * fill holds nothing else: a marker's exact colors gather into tones
+ * (`toneModes` at half `flatThreshold`), and the tones of at least
+ * `EXACT_FILL_MIN` source pixels that stand `flatThreshold` apart are its
+ * fills. With two or more that hold `FILL_SHARE_MIN` of the marker and meet
+ * across a transition of at most `SEAM_MAX_RISE` source pixels (along a row or
+ * a column, from an exact pixel of one fill to the next exact pixel, of
+ * another, the pixels between a quarter and three quarters of the way between
+ * the two colors; the median over the marker), the marker becomes the
+ * 4-connected components of the pixels within half `flatThreshold` of each
+ * fill, each component with an exact pixel a marker. Its other pixels, the
+ * seams and any shading, go back to the flood; a piece of them under
+ * `RELEASED_MIN` source pixels, a small third tone, to the rescue first.
  *
- * Exact pixels are the evidence, so a copy that holds none where two fills
- * meet keeps them fused: a lossy one (the median run between the exact pixels
- * on the two sides of its seam is 9 to 18 pixels at its own size), or one
- * enlarged 2× by a cubic or a windowed sinc before it came here (7 to 9). A
- * seam just under the limit at its own size can measure over it enlarged 2×.
  * Returns the markers to write: the first component of a marker keeps its id,
  * the others number on from `regionCount`.
  */
@@ -455,7 +508,6 @@ function splitExactFills(
   h: number,
   regionCount: number,
   flatThreshold: number,
-  floor: number,
   scale: number,
 ): MarkerStat[] {
   const n = w * h
@@ -510,14 +562,15 @@ function splitExactFills(
   const fills: number[][] = []
   const minFill = EXACT_FILL_MIN * scale * scale
   const link = flatThreshold / 2
-  const apart = Math.max(flatThreshold, floor)
   let any = false
   for (let sl = 0; sl < slots; sl++) {
     fills.push([])
     const keys = [...colors[sl].keys()]
     if (keys.length < 2 || keys.length > EXACT_COLORS_MAX) continue
     const lab = new Float64Array(keys.length * 3)
+    const weight = new Float64Array(keys.length)
     for (let i = 0; i < keys.length; i++) {
+      weight[i] = colors[sl].get(keys[i]) as number
       const [L, A, B] = rgbToOklab(
         ((keys[i] >> 16) & 255) / 255,
         ((keys[i] >> 8) & 255) / 255,
@@ -527,18 +580,16 @@ function splitExactFills(
       lab[i * 3 + 1] = A
       lab[i * 3 + 2] = B
     }
-    const tone = linkTones(lab, link)
+    const tone = toneModes(lab, weight, link, TONE_VALLEY)
     // Tone sums: pixel count, then the count-weighted Oklab.
     const sums = new Map<number, number[]>()
     for (let i = 0; i < keys.length; i++) {
-      const count = colors[sl].get(keys[i]) as number
-      const t = tone[i]
-      const sum = sums.get(t) ?? [0, 0, 0, 0]
-      sum[0] += count
-      sum[1] += count * lab[i * 3]
-      sum[2] += count * lab[i * 3 + 1]
-      sum[3] += count * lab[i * 3 + 2]
-      sums.set(t, sum)
+      const sum = sums.get(tone[i]) ?? [0, 0, 0, 0]
+      sum[0] += weight[i]
+      sum[1] += weight[i] * lab[i * 3]
+      sum[2] += weight[i] * lab[i * 3 + 1]
+      sum[3] += weight[i] * lab[i * 3 + 2]
+      sums.set(tone[i], sum)
     }
     const tones = [...sums.entries()]
       .filter(([, sum]) => sum[0] >= minFill)
@@ -550,12 +601,7 @@ function splitExactFills(
       const own = fills[sl]
       let distinct = true
       for (let f = 0; f < own.length; f += 3) {
-        if (
-          Math.hypot(own[f] - L, own[f + 1] - A, own[f + 2] - B) < apart ||
-          oklabDe00(own[f], own[f + 1], own[f + 2], L, A, B) < SAME_INK_DE00
-        ) {
-          distinct = false
-        }
+        if (Math.hypot(own[f] - L, own[f + 1] - A, own[f + 2] - B) < flatThreshold) distinct = false
       }
       if (distinct && own.length < FILLS_MAX * 3) own.push(L, A, B)
     }
@@ -595,12 +641,13 @@ function splitExactFills(
     if (f !== 0) held[sl]++
   }
 
-  // How wide the fills of each marker meet: along every row and column, the
-  // pixels of the marker between an exact pixel of one fill and the next exact
-  // pixel, when that one is of another fill.
-  const widths: number[][] = Array.from({ length: slots }, () => [])
+  // How wide the transitions between the fills of each marker are: along every
+  // row and column, from an exact pixel of one fill to the next exact pixel,
+  // when that one is of another fill, the pixels between a quarter and three
+  // quarters of the way from the one color to the other.
+  const rises: number[][] = Array.from({ length: slots }, () => [])
   const meet = (count: number, first: number, stride: number): void => {
-    let from = -1
+    let from = first
     let fromFill = 0
     for (let k = 0, p = first; k < count; k++, p += stride) {
       const r = region[p]
@@ -611,8 +658,25 @@ function splitExactFills(
         fromFill = 0
         continue
       }
-      if (fromFill !== 0 && fill[p] !== fromFill) widths[slot[r]].push(k - from - 1)
-      from = k
+      if (fromFill !== 0 && fill[p] !== fromFill) {
+        const own = fills[slot[r]]
+        const a = (fromFill - 1) * 3
+        const b = (fill[p] - 1) * 3
+        const dL = own[b] - own[a]
+        const dA = own[b + 1] - own[a + 1]
+        const dB = own[b + 2] - own[a + 2]
+        const quarter = (dL * dL + dA * dA + dB * dB) / 4
+        let rise = 0
+        for (let q = from + stride; q < p; q += stride) {
+          const along =
+            (ok[q * 3] - own[a]) * dL +
+            (ok[q * 3 + 1] - own[a + 1]) * dA +
+            (ok[q * 3 + 2] - own[a + 2]) * dB
+          if (along > quarter && along < 3 * quarter) rise++
+        }
+        rises[slot[r]].push(rise)
+      }
+      from = p
       fromFill = fill[p]
     }
   }
@@ -620,10 +684,10 @@ function splitExactFills(
   for (let x = 0; x < w; x++) meet(h, x, w)
   const split = new Uint8Array(slots)
   for (let sl = 0; sl < slots; sl++) {
-    const ws = widths[sl]
-    if (ws.length === 0 || held[sl] < FILL_SHARE_MIN * total[sl]) continue
-    ws.sort((a, b) => a - b)
-    if (ws[ws.length >> 1] <= SEAM_MAX_WIDTH * scale) split[sl] = 1
+    const rs = rises[sl]
+    if (rs.length === 0 || held[sl] < FILL_SHARE_MIN * total[sl]) continue
+    rs.sort((x, y) => x - y)
+    if (rs[rs.length >> 1] <= SEAM_MAX_RISE * scale) split[sl] = 1
   }
 
   // The components of each fill become the markers.
@@ -869,7 +933,6 @@ export function segmentRegions(image: RasterImage, opts: SegmentOptions = {}): S
     h,
     regionCount,
     flatThreshold,
-    floor,
     scale,
   )
   for (const m of refilled) {
@@ -932,6 +995,10 @@ export function segmentRegions(image: RasterImage, opts: SegmentOptions = {}): S
   const coreA = new Float64Array(regionCount)
   const coreB = new Float64Array(regionCount)
   const coreN = new Int32Array(regionCount)
+  // Core pixels that are exact, every one of a region grown from a fill of a split marker.
+  const exactN = new Int32Array(regionCount)
+  const ofFill = new Uint8Array(regionCount)
+  for (const m of refilled) ofFill[m.id] = 1
   const tally = (): void => {
     size.fill(0, 0, regionCount)
     fullL.fill(0)
@@ -941,6 +1008,7 @@ export function segmentRegions(image: RasterImage, opts: SegmentOptions = {}): S
     coreA.fill(0)
     coreB.fill(0)
     coreN.fill(0)
+    exactN.fill(0)
     for (let p = 0; p < n; p++) {
       const r = region[p]
       if (r < 0) continue
@@ -953,6 +1021,7 @@ export function segmentRegions(image: RasterImage, opts: SegmentOptions = {}): S
         coreA[r] += ok[p * 3 + 1]
         coreB[r] += ok[p * 3 + 2]
         coreN[r]++
+        if (grad[p] === 0 || ofFill[r] === 1) exactN[r]++
       }
     }
   }
@@ -1102,8 +1171,10 @@ export function segmentRegions(image: RasterImage, opts: SegmentOptions = {}): S
     coreA,
     coreB,
     coreN,
+    exactN,
     represented,
     evidenceLab,
+    flatThreshold,
     mergeThreshold,
     sizeBias,
     floor,
@@ -1156,31 +1227,94 @@ export function segmentRegions(image: RasterImage, opts: SegmentOptions = {}): S
   for (let p = 0; p < n; p++) {
     if (out[p] >= 0) counts[out[p]]++
   }
+  // ---- 7. A fill most of whose flat pixels carry one color is painted that color ----
+  paintLeadColors(image.data, labels, grad, flatThreshold, paletteRgb, paletteHex, scale)
 
-  return dropEmptyLabels({ labels, paletteHex, paletteRgb, counts })
+  return compactLabels({ labels, paletteHex, paletteRgb, counts })
+}
+
+/**
+ * Paints each region the one color more than half of its flat pixels carry
+ * (gradient under `flatThreshold`), found by majority vote (Boyer & Moore 1981):
+ * a mean takes in the rims and the slight shades of the fill. A color carried
+ * by under `EXACT_FILL_MIN` source pixels, or `SAME_INK_DE00` or more from the
+ * region's, is not the fill's, and the region keeps its own.
+ */
+function paintLeadColors(
+  data: Uint8ClampedArray,
+  labels: LabelMap,
+  grad: Float32Array,
+  flatThreshold: number,
+  paletteRgb: Uint8Array,
+  paletteHex: string[],
+  scale: number,
+): void {
+  const { data: out, count } = labels
+  const colorAt = (p: number): number =>
+    (data[p * 4] << 16) | (data[p * 4 + 1] << 8) | data[p * 4 + 2]
+  const lead = new Int32Array(count)
+  const votes = new Float64Array(count)
+  const flat = new Float64Array(count)
+  for (let p = 0; p < out.length; p++) {
+    const l = out[p]
+    if (l < 0 || grad[p] >= flatThreshold) continue
+    flat[l]++
+    if (votes[l] === 0) lead[l] = colorAt(p)
+    votes[l] += lead[l] === colorAt(p) ? 1 : -1
+  }
+  votes.fill(0)
+  for (let p = 0; p < out.length; p++) {
+    const l = out[p]
+    if (l >= 0 && grad[p] < flatThreshold && colorAt(p) === lead[l]) votes[l]++
+  }
+  for (let l = 0; l < count; l++) {
+    if (votes[l] * 2 <= flat[l] || votes[l] < EXACT_FILL_MIN * scale * scale) continue
+    const rgb = [lead[l] >> 16, (lead[l] >> 8) & 255, lead[l] & 255]
+    const own = paletteRgb.subarray(l * 3, l * 3 + 3)
+    if (bytesDe00(own, rgb) >= SAME_INK_DE00) continue
+    paletteRgb.set(rgb, l * 3)
+    paletteHex[l] = rgbToHex(rgb[0], rgb[1], rgb[2])
+  }
+}
+
+/** CIEDE2000 between two colors in sRGB bytes. */
+function bytesDe00(a: ArrayLike<number>, b: ArrayLike<number>): number {
+  const [aL, aA, aB] = rgbToLab(a[0] / 255, a[1] / 255, a[2] / 255)
+  const [bL, bA, bB] = rgbToLab(b[0] / 255, b[1] / 255, b[2] / 255)
+  return ciede2000(aL, aA, aB, bL, bA, bB)
 }
 
 /**
  * Renumber the labels past any the last steps emptied (a dissolved band's whole
- * region), keeping their order, so the labels stay compact.
+ * region) and join those painted one color, keeping their order, so the labels
+ * stay compact and no two of them share a color.
  */
-function dropEmptyLabels(seg: SegmentResult): SegmentResult {
+function compactLabels(seg: SegmentResult): SegmentResult {
   const { labels, paletteHex, paletteRgb, counts } = seg
-  if (!counts.includes(0)) return seg
   const remap = new Int32Array(labels.count).fill(-1)
-  let count = 0
-  for (let l = 0; l < labels.count; l++) if (counts[l] > 0) remap[l] = count++
+  const byColor = new Map<string, number>()
+  const hex: string[] = []
+  for (let l = 0; l < labels.count; l++) {
+    if (counts[l] === 0) continue
+    let to = byColor.get(paletteHex[l])
+    if (to === undefined) {
+      to = hex.length
+      byColor.set(paletteHex[l], to)
+      hex.push(paletteHex[l])
+    }
+    remap[l] = to
+  }
+  const count = hex.length
+  if (count === labels.count) return seg
   const data = labels.data
   for (let p = 0; p < data.length; p++) if (data[p] >= 0) data[p] = remap[data[p]]
-  const hex: string[] = new Array(count)
   const rgb = new Uint8Array(count * 3)
   const kept = new Uint32Array(count)
   for (let l = 0; l < labels.count; l++) {
     const to = remap[l]
     if (to < 0) continue
-    hex[to] = paletteHex[l]
     rgb.set(paletteRgb.subarray(l * 3, l * 3 + 3), to * 3)
-    kept[to] = counts[l]
+    kept[to] += counts[l]
   }
   return {
     labels: { width: labels.width, height: labels.height, data, count },
@@ -1739,8 +1873,10 @@ function mergeRegions(
   coreA: Float64Array,
   coreB: Float64Array,
   coreN: Int32Array,
+  exactN: Int32Array,
   represented: Uint8Array,
   evidenceLab: Float64Array,
+  flatThreshold: number,
   mergeThreshold: number,
   sizeBias: number,
   floor: number,
@@ -1769,10 +1905,23 @@ function mergeRegions(
     const db = mB[a] - mB[b]
     return Math.sqrt(dl * dl + da * da + db * db)
   }
-  // ΔE the adjacency rounds merge on: between two regions' inks (an unmixed
-  // ink, else the mean over every pixel), or between their means over every
-  // pixel when either is rim material (see `mergeRegions`).
+  // Whether a region is a clean fill: a flat core that speaks for it, enough of
+  // it exact, so the core's mean is the color the drawing painted.
+  const minFill = EXACT_FILL_MIN * scale * scale
+  const clean = (r: number): boolean =>
+    exactN[r] >= minFill &&
+    exactN[r] >= CLEAN_SHARE * coreN[r] &&
+    coreSpeaks(coreN[r], size[r], scale * scale)
+  // Two clean fills are judged on those colors alone, under size-aware merging:
+  // no rim to tint them and no noise to allow for past `cleanFloor`.
+  const cleanPair = (a: number, b: number): boolean => sizeBias > 0 && clean(a) && clean(b)
+  const cleanFloor = Math.min(floor, CLEAN_FLOOR)
+  // ΔE the adjacency rounds merge on: between the colors of two clean fills,
+  // else between two regions' inks (an unmixed ink, else the mean over every
+  // pixel), or between their means over every pixel when either is rim material
+  // (see `mergeRegions`).
   const inkDelta = (a: number, b: number): number => {
+    if (cleanPair(a, b)) return meanDelta(a, b)
     const ink = plain[a] === 0 && plain[b] === 0
     const dl = ink ? inkL[a] / size[a] - inkL[b] / size[b] : fullL[a] / size[a] - fullL[b] / size[b]
     const da = ink ? inkA[a] / size[a] - inkA[b] / size[b] : fullA[a] / size[a] - fullA[b] / size[b]
@@ -1784,12 +1933,14 @@ function mergeRegions(
   // b(|R|) = SRM_SCALE / sqrt(|R|) decays with area, so the pair limit floors at
   // `floor` (SRM_FLOOR, or PRISTINE_FLOOR on noise-free art) for two large
   // regions (near-identical to merge) and rises for small ones (a sliver folds
-  // freely). Root sizes, so it tracks each round.
+  // freely). Root sizes, so it tracks each round. Two clean fills merge under
+  // `cleanFloor`, whatever their sizes.
   // Areas count source pixels: a supersampled region is `scale²` times its size.
-  const mergeLimit = (a: number, b: number): number =>
-    sizeBias <= 0
-      ? mergeThreshold
-      : floor + sizeBias * SRM_SCALE * scale * (1 / Math.sqrt(size[a]) + 1 / Math.sqrt(size[b]))
+  const mergeLimit = (a: number, b: number): number => {
+    if (sizeBias <= 0) return mergeThreshold
+    if (cleanPair(a, b)) return cleanFloor
+    return floor + sizeBias * SRM_SCALE * scale * (1 / Math.sqrt(size[a]) + 1 / Math.sqrt(size[b]))
+  }
   // The color a union of `a` and `b` is rendered with, into `paint`: their
   // merged flat interior when it speaks for the region — the rims it gathered
   // do not — else the size-weighted mean of the parts' inks.
@@ -1838,6 +1989,7 @@ function mergeRegions(
     coreA[keep] += coreA[drop]
     coreB[keep] += coreB[drop]
     coreN[keep] += coreN[drop]
+    exactN[keep] += exactN[drop]
     size[keep] = nn
     parent[drop] = keep
     if (
@@ -1948,10 +2100,16 @@ function mergeRegions(
       // grown since: two alike fragments, one now part of a line and the other
       // of a fill. A union that leaves the larger side its color (a rim or a
       // speck folding into the region it borders) stands on that distance; one
-      // that would visibly repaint it must also pass on the regions as they
-      // are, where statistical region merging tests its predicate (Nock &
-      // Nielsen 2004).
-      if (!small && inkDelta(ra, rb) >= limit && repaintsKept(ra, rb)) continue
+      // that would visibly repaint it, or that would take a clean fill in, must
+      // also pass on the regions as they are, where statistical region merging
+      // tests its predicate (Nock & Nielsen 2004).
+      if (
+        !small &&
+        inkDelta(ra, rb) >= limit &&
+        (repaintsKept(ra, rb) || (sizeBias > 0 && clean(size[ra] < size[rb] ? ra : rb)))
+      ) {
+        continue
+      }
       union(ra, rb)
       activeRegions--
       merged = true
@@ -1959,21 +2117,23 @@ function mergeRegions(
     if (!merged) break
   }
 
-  // Global near-duplicate consolidation: fold together regions whose mean colors
-  // are within the consolidation distance even when they do not touch, regions
-  // rendered in colors no eye tells apart (under `SAME_INK_DE00`: Oklab spreads
-  // the darkest values, so #000000 and #010101 lie further apart there than the
-  // distance allows while CIEDE2000 puts them 0.3 apart), and a rare ink no
-  // flat core speaks for into the region of the same ink — two separate black
-  // outlines become one palette color. Greedy by descending size, so the
-  // largest region of a color is the representative. The first two tests are
-  // gated on the distance between the colors the regions paint, so they never
-  // merge genuinely different ones (a blue strap into a black outline); the
-  // third reads a region's votes, which a union hands on from the part it
-  // drops, so a coreless region can still join the ink of a fragment it took
-  // in. Under size-aware merging the pass uses the near-duplicate `floor` so it
-  // consolidates true duplicates without re-merging the close-but-distinct
-  // dominant colors the adjacency pass deliberately kept apart.
+  // Global near-duplicate consolidation: fold together regions whose mean
+  // colors are within the consolidation distance even when they do not touch,
+  // regions rendered in colors no eye tells apart (under `SAME_INK_DE00`: Oklab
+  // spreads the darkest values, so #000000 and #010101 lie further apart there
+  // than the distance allows while CIEDE2000 puts them 0.3 apart), and a rare
+  // ink no flat core speaks for into the region of the same ink — two separate
+  // black outlines become one palette color. Greedy by descending size, so the
+  // largest region of a color is the representative; a region joins the nearest
+  // of those it matches. Two clean fills are held to `cleanFloor` and
+  // `CLEAN_DE00` instead. The first two tests are gated on the distance between
+  // the colors the regions paint, so they never merge genuinely different ones
+  // (a blue strap into a black outline); the third reads a region's votes,
+  // which a union hands on from the part it drops, so a coreless region can
+  // still join the ink of a fragment it took in. Under size-aware merging the
+  // pass uses the near-duplicate `floor` so it consolidates true duplicates
+  // without re-merging the close-but-distinct dominant colors the adjacency
+  // pass kept apart.
   const consolidateDist = sizeBias > 0 ? floor : mergeThreshold
   const roots: number[] = []
   for (let i = 0; i < regionCount; i++) if (find(i) === i && size[i] > 0) roots.push(i)
@@ -1981,20 +2141,31 @@ function mergeRegions(
   const reps: number[] = []
   for (const r of roots) {
     let repFor = -1
-    for (const rep of reps) {
-      // A rare ink's fragment cut off from the rest of its ink (a strand of
-      // hair between two outlines) joins it: its votes are for that ink. They
-      // speak only where no flat core does: a fill that took in such a fragment
-      // carries its votes and is still the color of its own core.
-      if (
-        meanDelta(r, rep) < consolidateDist ||
-        renderedDe00(r, rep) < SAME_INK_DE00 ||
-        (represented[r] > 0 &&
-          !coreSpeaks(coreN[r], size[r], scale * scale) &&
-          inkDe00(r, rep) < SAME_INK_DE00)
-      ) {
+    let nearest = Infinity
+    // A rare ink's fragment cut off from the rest of its ink (a strand of hair
+    // between two outlines) joins it: its votes are for that ink, whatever color
+    // its rims tint it toward. They speak only where no flat core does: a fill
+    // that took in such a fragment is still the color of its own core.
+    if (represented[r] > 0 && !coreSpeaks(coreN[r], size[r], scale * scale)) {
+      for (const rep of reps) {
+        const d = inkDe00(r, rep)
+        if (d >= SAME_INK_DE00 || d >= nearest) continue
         repFor = rep
-        break
+        nearest = d
+      }
+    }
+    if (repFor === -1) {
+      for (const rep of reps) {
+        const d = meanDelta(r, rep)
+        if (d >= nearest) continue
+        const both = cleanPair(r, rep)
+        if (
+          d < (both ? cleanFloor : consolidateDist) ||
+          renderedDe00(r, rep) < (both ? CLEAN_DE00 : SAME_INK_DE00)
+        ) {
+          repFor = rep
+          nearest = d
+        }
       }
     }
     if (repFor === -1) reps.push(r)
@@ -2007,16 +2178,16 @@ function mergeRegions(
   }
 
   // Cap: while more than `maxRegions` colors remain, fold the pair of
-  // representatives whose union adds the least total squared color error
-  // (Ward 1963): cost = |A|·|B| / (|A| + |B|) · ΔE², on the rendered colors.
-  // A tiny odd-colored speck folds before two large fields of one hue, and two
-  // large distinct hues fold last, so a budget spends its damage where it shows
-  // least. Under `keepVisible` the cap stops at the first fold that would
-  // repaint a feature — a pair at least `CAP_VISIBLE_DE00` apart, neither of
-  // them a speck (`CAP_SPECK_AREA`) — once the count is within the cap's
-  // ceiling (`visibleCeiling`): its folds are a prefix of the hard cap's own,
-  // cut short where they would start to show, and the count may stay above the
-  // cap.
+  // representatives whose union adds the least total squared color error (Ward
+  // 1963): cost = |A|·|B| / (|A| + |B|) · ΔE², on the rendered colors. A tiny
+  // odd-colored speck folds before two large fields of one hue, and two large
+  // distinct hues fold last, so a budget spends its damage where it shows
+  // least. Under `keepVisible` the cap stops at the first fold that would show
+  // — a pair at least `CAP_VISIBLE_DE00` apart, or two clean fills at least
+  // `flatThreshold` apart, neither of them a speck (`CAP_SPECK_AREA`) — once
+  // the count is within the cap's ceiling (`visibleCeiling`): its folds are a
+  // prefix of the hard cap's own, cut short where they would start to show, and
+  // the count may stay above the cap.
   // Each root tracks its cheapest partner; a merge refreshes the merged root
   // and every root whose partner it consumed. Ties break on the lower id.
   // A budget the engine spends for itself is raised by the colors the split
@@ -2042,6 +2213,11 @@ function mergeRegions(
       const d = meanDelta(a, b)
       return ((size[a] * size[b]) / (size[a] + size[b])) * d * d
     }
+    const shows = (a: number, b: number): boolean =>
+      size[a] >= speck &&
+      size[b] >= speck &&
+      (renderedDe00(a, b) >= CAP_VISIBLE_DE00 ||
+        (cleanPair(a, b) && meanDelta(a, b) >= flatThreshold))
     const refresh = (a: number): void => {
       let best = -1
       let bestCost = Infinity
@@ -2065,15 +2241,7 @@ function mergeRegions(
       }
       if (a === -1) break
       const b = partner[a]
-      if (
-        keepVisible &&
-        activeRegions <= ceiling &&
-        size[a] >= speck &&
-        size[b] >= speck &&
-        renderedDe00(a, b) >= CAP_VISIBLE_DE00
-      ) {
-        break
-      }
+      if (keepVisible && activeRegions <= ceiling && shows(a, b)) break
       union(a, b)
       activeRegions--
       const keep = find(a)

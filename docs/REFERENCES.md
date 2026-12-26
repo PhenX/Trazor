@@ -540,8 +540,9 @@ tangents}.rs`, cross-checked against an inkvec build): the description length
   floor (ΔE₀₀ 1.5) in autoK's near-duplicate merge
   (`packages/raster/src/quantize.ts`) and the region merge's consolidation
   (`packages/raster/src/segment.ts`), where Oklab distance is too strict near
-  black and too loose in saturated hues, and as the visible-fold bound (ΔE₀₀ 10) at
-  which the region merge's `maxRegions` cap stops under `keepVisibleColors`.
+  black and too loose in saturated hues — ΔE₀₀ 1, the just noticeable difference,
+  between two clean fills — and as the visible-fold bound (ΔE₀₀ 10) at which the
+  region merge's `maxRegions` cap stops under `keepVisibleColors`.
 - **Stuart P. Lloyd, “Least squares quantization in PCM”, _IEEE Trans.
   Information Theory_ 28(2), 1982.** The assign/update iterations the k-means
   refinement runs after seeding (`packages/raster/src/quantize.ts`).
@@ -611,13 +612,21 @@ tangents}.rs`, cross-checked against an inkvec build): the description length
   covered pixels must clear the mixture tolerance by more than the standard error of
   their residuals — compression ringing tints an outline's rim unevenly, so its mean
   can stray past the tolerance by less than its own uncertainty.
-- **P. H. A. Sneath, “The Application of Computers to Taxonomy”, _Journal of
-  General Microbiology_ 17(1), 1957.** Single-linkage grouping: two items are of
-  one group when a chain of items, each within a threshold of the next, joins
-  them. The region-growing segmentation groups the exact colors of a marker
-  into tones that way (`packages/raster/src/segment.ts`, `splitExactFills`,
-  at half the flat threshold), so the levels a fill was left in by dithering or
-  compression are one tone, and reads the marker's fills off the tones.
+- **Robert S. Boyer & J Strother Moore, “MJRTY — A Fast Majority Vote Algorithm”,
+  in _Automated Reasoning: Essays in Honor of Woody Bledsoe_, Kluwer, 1991 (first
+  circulated 1981).** One pass finds the only value that can hold more than half of
+  a sequence, a second counts it: how the region-growing segmentation reads the one
+  color most flat pixels of a fill carry (`packages/raster/src/segment.ts`,
+  `paintLeadColors`).
+- **Frédéric Chazal, Leonidas J. Guibas, Steve Y. Oudot & Primoz Skraba,
+  “Persistence-Based Clustering in Riemannian Manifolds”, _Journal of the ACM_
+  60(6), 2013 (ToMATo).** Mode-seeking on a neighborhood graph: points are taken
+  from the densest down, each joins the peak of its densest neighbor, and two
+  peaks merge where the density at which they meet is close to the lower one's.
+  The region-growing segmentation reads the tones of a marker's exact colors that
+  way (`packages/raster/src/segment.ts`, `toneModes`), with a valley under a tenth
+  of the lower peak in place of the paper's absolute persistence, and reads the
+  marker's fills off the tones.
 - **Joe H. Ward Jr., “Hierarchical Grouping to Optimize an Objective Function”,
   _Journal of the American Statistical Association_ 58(301), 1963.** Minimum-
   variance agglomeration: the pair whose union adds the least total squared
