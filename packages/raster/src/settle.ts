@@ -1095,8 +1095,8 @@ const SMEARED_EDGES = 0.01
 const OVERSHOOT_ROOM = 0.1
 
 /**
- * Least share of the way past its region's color a source pixel in from the border
- * that a line still goes one further in: what sharpening adds beside an edge fades.
+ * Least share of the way past its region's color that a line still goes a source
+ * pixel further in: what sharpening adds beside an edge fades.
  */
 const OVERSHOOT_HOLDS = 0.9
 
@@ -1116,9 +1116,10 @@ function hasRoom(paletteRgb: Uint8Array, own: number, other: number): boolean {
 
 /**
  * How far past its color sharpening takes the region `own` at pixel `p` of its
- * border with `other` ({@link pastOwn}): as far as `p` or the pixel of the region a
- * source pixel, `r` working ones, further from `other` goes, and no way where the
- * next one on holds it (`OVERSHOOT_HOLDS`), as a line drawn along the border does.
+ * border with `other` ({@link pastOwn}): as far as `p` goes, or the pixel of the
+ * region a source pixel, `r` working ones, further from `other` where that is
+ * more, and no way where the next one in holds it (`OVERSHOOT_HOLDS`), as a line
+ * drawn along the border does.
  */
 function overshootAt(
   px: Uint8ClampedArray,
@@ -1132,7 +1133,8 @@ function overshootAt(
   const { width: w } = labels
   const x = p % w
   const y = (p - x) / w
-  let past = pastOwn(px, p, paletteRgb, own, other)
+  const border = pastOwn(px, p, paletteRgb, own, other)
+  let past = border
   let further = 0
   for (let k = 0; k < 4; k++) {
     const dx = k === 0 ? 1 : k === 1 ? -1 : 0
@@ -1141,7 +1143,10 @@ function overshootAt(
     if (labelAt(labels, x + r * dx, y + r * dy) !== own) continue
     const step = r * (dy * w + dx)
     const at = pastOwn(px, p + step, paletteRgb, own, other)
-    if (at <= past) continue
+    if (at <= past) {
+      if (past === border) further = Math.max(further, at)
+      continue
+    }
     past = at
     const holds = labelAt(labels, x + 2 * r * dx, y + 2 * r * dy) === own
     further = holds ? pastOwn(px, p + 2 * step, paletteRgb, own, other) : 0

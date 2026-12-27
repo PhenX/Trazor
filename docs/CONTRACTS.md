@@ -559,11 +559,11 @@ export function fitRegionGradients(
     core and with ≥ 8 source pixels at most half as far from the ink as from any of
     them. A color around them within 40 levels of the ink counts as the ink, and a
     fill's own color taken at most twice as far past itself as the image's edges
-    usually take theirs, as sharpening does, shows no ink — read a source pixel
-    from the border, and not where the next pixel in holds it, as a line does. The
-    soft pixels next to the line, up to 2 source pixels from it, leave the region
-    with it where a blend of the ink and another color explains them twice as well
-    as any blend of the region's own.
+    usually take theirs, as sharpening does, shows no ink — read at the border or
+    a source pixel from it, where it goes farther, and not where the next pixel in
+    holds it, as a line does. The soft pixels next to the line, up to 2 source
+    pixels from it, leave the region with it where a blend of the ink and another
+    color explains them twice as well as any blend of the region's own.
   - The pixels of an edge between two regions go back from a third that holds
     them: all of a thin piece without a flat core of which they are 80 % and which
     is as steep as a band that dissolves (thin: at most 15 % of

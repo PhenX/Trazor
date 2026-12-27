@@ -67,7 +67,7 @@ decode (consumer)
   other, so edges never crack (`packages/engine/src/sheets.ts`). Its sheet runs on under the whole of a region that lies
   on it — it holds at least half of that region's border with what is painted below, as a letter's fill does for the
   lines drawn across it — and laps a few pixels under one it only touches, except at the tip of a line that ends at
-  its side, as those lines end at the letter's rim: an edge drawn beneath another color costs path data and shows
+  its side, as those lines end at the letter's rim (at native size a tip on a slanted or curved rim can still lap): an edge drawn beneath another color costs path data and shows
   wherever the two fits of it part. Two parts of one line in two colors lap however thin the line is. The
   first color painted in a connected part of the drawing runs on under all of that part, so a gap between two fits shows
   that color and not the page. Grouped output, a sheet of vinyl per color, takes whole sheets instead: each runs on

@@ -1192,21 +1192,28 @@ describe('readEdges — how far sharpening takes a fill past its color', () => {
    * What it reads beside a border whose slate pixels lie `past` the slate, the first
    * the nearest to the sky, as shares of the way between the two colors. Each is a
    * column of the drawing, or a row where it is `inRows`, and `scale` pixels wide.
+   * With `inBlack`, a black region takes over after them.
    */
-  const overshoot = (past: readonly number[], { scale = 1, inRows = false } = {}): number => {
+  const overshoot = (
+    past: readonly number[],
+    { scale = 1, inRows = false, inBlack = false } = {},
+  ): number => {
     const n = 14 * scale
     const at = (x: number, y: number): number => Math.floor((inRows ? y : x) / scale) - 7
+    const isBlack = (x: number, y: number): boolean => inBlack && at(x, y) >= past.length
     const image = rasterOf(n, n, (x, y) => {
+      if (isBlack(x, y)) return [0, 0, 0, 255]
       const share = at(x, y) < 0 ? -1 : (past[at(x, y)] ?? 0)
       return [...mix([1 + share, SLATE], [-share, SKY]), 255]
     })
-    const data = Int32Array.from({ length: n * n }, (_, p) =>
-      at(p % n, Math.floor(p / n)) < 0 ? 0 : 1,
-    )
-    const labels: LabelMap = { width: n, height: n, data, count: 2 }
-    const colors = Uint8Array.from([SKY, SLATE].flat())
+    const data = Int32Array.from({ length: n * n }, (_, p) => {
+      const [x, y] = [p % n, Math.floor(p / n)]
+      return at(x, y) < 0 ? 0 : isBlack(x, y) ? 2 : 1
+    })
+    const labels: LabelMap = { width: n, height: n, data, count: 3 }
+    const colors = Uint8Array.from([SKY, SLATE, [0, 0, 0]].flat())
     // Only the slate's pixels lie in the soft edge.
-    const gradient = Float32Array.from(data)
+    const gradient = Float32Array.from(data, (l) => (l === 1 ? 1 : 0))
     return readEdges(image, labels, colors, gradient, 0.02, scale).overshoot
   }
 
@@ -1221,8 +1228,19 @@ describe('readEdges — how far sharpening takes a fill past its color', () => {
 
   it.each([{}, { inRows: true }, { scale: 2 }])('is none beside a line that holds (%o)', (o) => {
     expect(overshoot([-0.3, 0.3, 0.3], o)).toBe(0)
+    expect(overshoot([-0.3, 0.3, 0.28], o)).toBe(0)
     expect(overshoot([-0.3, 0.3, 0.24], o)).toBeCloseTo(0.3, 1)
+    // A line whose edge is hard, its first pixel all ink.
+    expect(overshoot([0.3, 0.3], o)).toBe(0)
+    expect(overshoot([0.3, 0.24], o)).toBeCloseTo(0.3, 1)
   })
+
+  it.each([{}, { inRows: true }, { scale: 2 }])(
+    'takes no region beyond the fill for the line (%o)',
+    (o) => {
+      expect(overshoot([0, 0.3], { ...o, inBlack: true })).toBeCloseTo(0.3, 1)
+    },
+  )
 })
 
 describe('readEdges — whether compression smeared the edges', () => {
