@@ -1590,6 +1590,61 @@ describe('segmentRegions — a soft pixel goes to a color that covers it', () =>
     }
     expect(wrong).toEqual([])
   })
+
+  it('keeps a small dot as large as the smallest region drawn', () => {
+    // A light dot on a dark ground, more than half covered by its ink on two
+    // source pixels only: eight pixels of the image enlarged 2×.
+    const INK = [214, 216, 220]
+    const GROUND = [12, 15, 22]
+    const DOT = [
+      [0, 0.5, 0.5, 0],
+      [0.2, 0.9, 0.9, 0.2],
+      [0, 0.2, 0.2, 0],
+    ]
+    const [w, h] = [40, 40]
+    const image = rasterOf(w, h, (x, y) => {
+      const inBar = x >= 6 && x < 34 && y >= 6 && y < 16
+      const t = inBar ? 1 : (DOT[y - 29]?.[x - 18] ?? 0)
+      return [...GROUND.map((c, k) => Math.round(c + t * (INK[k] - c))), 255] as Rgba
+    })
+    const minRegionArea = 16
+    const seg = segmentRegions(upscaleImage(image, 2), { ...ENGINE, minRegionArea, scale: 2 })
+    const ground = seg.labels.data[0]
+    let drawn = 0
+    for (let y = 25; y < 35; y++) {
+      for (let x = 14; x < 26; x++) {
+        for (const p of [0, 1, 2 * w, 2 * w + 1]) {
+          if (seg.labels.data[2 * (2 * w * y + x) + p] !== ground) drawn++
+        }
+      }
+    }
+    expect(drawn).toBeGreaterThanOrEqual(minRegionArea)
+  })
+
+  it('keeps a textured band between two fills, flatter than the edges of the image', () => {
+    // A band six pixels wide between the ink and the paper, one soft pixel on
+    // either side, its grain broken by small flat patches; and a square of the
+    // ink whose edges are one soft pixel.
+    const INK = [20, 24, 40]
+    const PAPER = [236, 232, 214]
+    const BAND = [0.7, 0.45, 0.45, 0.45, 0.45, 0.45, 0.45, 0.3]
+    const [w, h] = [100, 60]
+    const image = rasterOf(w, h, (x, y) => {
+      const across = Math.max(Math.abs(x - 74.5), Math.abs(y - 29.5)) - 15
+      const square = across < 0 ? 1 : across < 1 ? 0.5 : 0
+      const flat = x < 30 || x > 35 || (x > 30 && x < 35 && y % 16 < 2)
+      const grain = flat ? 0 : 20 * (((x * 7 + y * 13) % 5) - 2)
+      const t = x < 29 ? 1 : (BAND[x - 29] ?? square)
+      return [...PAPER.map((c, k) => Math.round(c + t * (INK[k] - c) + grain)), 255] as Rgba
+    })
+    const seg = segmentRegions(image, ENGINE)
+    const at = (x: number, y: number): number => seg.labels.data[y * w + x]
+    const middle = at(32, 0)
+    expect([at(0, 0), at(50, 0)]).not.toContain(middle)
+    for (let y = 0; y < h; y++) {
+      expect([31, 32, 33, 34].map((x) => at(x, y))).toEqual([middle, middle, middle, middle])
+    }
+  })
 })
 
 describe('segmentRegions — near-duplicate consolidation', () => {

@@ -1,6 +1,7 @@
 import type { LabelMap } from '@trazor/core'
 import { describe, expect, it } from 'vitest'
 import { absorbMixtureLabels, dissolveBlendBands, returnSeamPixels } from '../src/index'
+import { slopeAcross } from '../src/mixture'
 import { rasterOf } from './helpers'
 import type { Rgba } from './helpers'
 
@@ -148,6 +149,57 @@ describe('returnSeamPixels', () => {
   })
 })
 
+describe('slopeAcross', () => {
+  /** The slope at (`x`, `y`) of white over black, whose share is `share` of each pixel. */
+  const slopeAt = (
+    share: (x: number, y: number) => number,
+    x: number,
+    y: number,
+    [w, h] = [5, 5],
+  ): number | null => {
+    const image = rasterOf(w, h, (i, j) => {
+      const v = Math.round(share(i, j) * 250)
+      return [v, v, v, 255]
+    })
+    const labels: LabelMap = { width: w, height: h, data: new Int32Array(w * h), count: 2 }
+    return slopeAcross(
+      image.data,
+      labels,
+      Uint8Array.from([250, 250, 250, 0, 0, 0]),
+      y * w + x,
+      0,
+      1,
+    )
+  }
+
+  it('is the change of the blend per pixel, whatever way the edge runs', () => {
+    expect(slopeAt((x) => x / 4, 2, 2)).toBeCloseTo(0.25, 2)
+    expect(slopeAt((_, y) => y / 4, 2, 2)).toBeCloseTo(0.25, 2)
+    expect(slopeAt((x, y) => 0.06 * x + 0.08 * y, 2, 2)).toBeCloseTo(0.1, 2)
+  })
+
+  it('is the same on the border of the image, and none across one pixel', () => {
+    const ramp = (x: number, y: number): number => 0.3 + 0.06 * x + 0.04 * y
+    for (const [x, y] of [
+      [0, 0],
+      [2, 0],
+      [4, 2],
+      [0, 2],
+      [2, 4],
+    ]) {
+      expect(slopeAt(ramp, x, y)).toBeCloseTo(Math.hypot(0.06, 0.04), 2)
+    }
+    expect(slopeAt((x) => 0.3 + 0.1 * x, 2, 0, [5, 1])).toBeCloseTo(0.1, 2)
+    expect(slopeAt((_, y) => 0.3 + 0.1 * y, 0, 2, [1, 5])).toBeCloseTo(0.1, 2)
+  })
+
+  it('tells nothing where either color holds over three quarters of the pixel', () => {
+    expect(slopeAt((x) => 0.74 - 0.1 * x, 0, 2)).not.toBeNull()
+    expect(slopeAt((x) => 0.76 - 0.1 * x, 0, 2)).toBeNull()
+    expect(slopeAt((x) => 0.24 + 0.1 * x, 0, 2)).toBeNull()
+  })
+})
+
 describe('dissolveBlendBands', () => {
   // 40×20: an orange field (label 0) left of a blue one (label 1), and between
   // them the columns a test labels 2 — a band of blend colors grown along the
@@ -288,6 +340,23 @@ describe('dissolveBlendBands', () => {
       ]),
     )
     expect(dissolveBlendBands(image, labels, palette, gradient, FLAT)).toBe(0)
+  })
+
+  it('keeps a band flatter than the edges of the image, a hair or wider', () => {
+    // The blend changes by 0.275 a pixel across the middle of the hair, by 0.15
+    // across the five columns.
+    const hair = [0.55, 0.45]
+    const wide = [0.8, 0.65, 0.5, 0.35, 0.2]
+    const moved = (band: readonly number[], slope: number): number => {
+      const { image, labels, gradient } = scene(new Map(band.map((t, i) => [18 + i, mix(t)])))
+      return dissolveBlendBands(image, labels, palette, gradient, FLAT, 1, slope)
+    }
+    expect(moved(hair, 0.66)).toBe(2 * H)
+    expect(moved(hair, 0.71)).toBe(0)
+    expect(moved(wide, 0.36)).toBe(5 * H)
+    expect(moved(wide, 0.39)).toBe(0)
+    // Nothing in a hair that one of the two covers this much tells its slope.
+    expect(moved([0.8], 0.71)).toBe(H)
   })
 
   it('keeps a stroke drawn in an intermediate color', () => {

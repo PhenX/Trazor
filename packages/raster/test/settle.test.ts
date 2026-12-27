@@ -31,8 +31,9 @@ const turned = (rows: readonly string[]): string[] =>
  * image is drawn the same way, a letter for a region's own color and any other
  * character for the color `soft` gives it. A pixel is flat when its four
  * neighbors have its color. With `scale` 2 each character is 2 × 2 pixels, read
- * back at its first one. Throws where the same scene turned on its side does not
- * settle alike.
+ * back at its first one. A piece is drawn with `minArea` pixels or more. Throws
+ * where the same scene turned on its side does not settle alike, or where pixels
+ * are said to have moved in a scene that stays as it is, or none in another.
  */
 function settle(
   drawing: readonly string[],
@@ -40,9 +41,10 @@ function settle(
   palette: Palette,
   soft: Readonly<Record<string, Rgb>> = {},
   scale = 1,
+  minArea = 1,
 ): string[] {
-  const settled = settleDrawn(drawing, regions, palette, soft, scale)
-  const side = turned(settleDrawn(turned(drawing), turned(regions), palette, soft, scale))
+  const settled = settleDrawn(drawing, regions, palette, soft, scale, minArea)
+  const side = turned(settleDrawn(turned(drawing), turned(regions), palette, soft, scale, minArea))
   if (side.join('\n') !== settled.join('\n')) {
     throw new Error(
       `settles otherwise on its side:\n${side.join('\n')}\nfor\n${settled.join('\n')}`,
@@ -57,6 +59,7 @@ function settleDrawn(
   palette: Palette,
   soft: Readonly<Record<string, Rgb>>,
   scale: number,
+  minArea: number,
 ): string[] {
   const w = drawing[0].length * scale
   const h = drawing.length * scale
@@ -81,7 +84,10 @@ function settleDrawn(
     }
   }
   const labels: LabelMap = { width: w, height: h, data, count: palette.length }
-  settleSoftEdges(image, labels, Uint8Array.from(palette.flat()), gradient, 0.02, scale)
+  const before = data.slice()
+  const colors = Uint8Array.from(palette.flat())
+  const moved = settleSoftEdges(image, labels, colors, gradient, 0.02, scale, minArea)
+  if (moved > 0 !== data.some((l, p) => l !== before[p])) throw new Error(`${moved} moved`)
   return regions.map((line, y) =>
     Array.from(line, (_, x) => {
       const l = data[y * scale * w + x * scale]
@@ -555,6 +561,53 @@ describe('settleSoftEdges — the pixels of an edge between two regions', () => 
     )
   })
 
+  it('all go back from a band as steep as a soft edge, and stay in a flatter one', () => {
+    // Between the ink and the paper: on the left two rows of the gray's region
+    // with a soft row on either side, on the right one soft row.
+    const gray = mix([0.5, INK], [0.5, PAPER])
+    const across = (left: string, right: string): string[] =>
+      Array.from(left, (c, y) => `${row(c, 24)}${row(right[y], 64)}`)
+    const banded = (beside: number): string[] => {
+      const soft = {
+        1: mix([1 - beside, INK], [beside, PAPER]),
+        2: mix([0.6, INK], [0.4, PAPER]),
+        3: mix([0.4, INK], [0.6, PAPER]),
+        4: mix([beside, INK], [1 - beside, PAPER]),
+        5: gray,
+      }
+      const drawing = across('aa1234bb', 'aaaa5bbb')
+      const settled = settle(drawing, across('aaaccbbb', 'aaaaabbb'), [INK, PAPER, gray], soft)
+      return settled.map((line) => line.slice(2, 20))
+    }
+    const held = (rows: string): string[] => Array.from(rows, (c) => row(c, 18))
+    expect(banded(0.18)).toEqual(held('aaaabbbb'))
+    expect(banded(0.22)).toEqual(held('aaaccbbb'))
+  })
+
+  it('take the rest of their piece along, to the nearer of the same two regions', () => {
+    // The soft side of a line of ink, in the gray's region, runs on past the end
+    // the line's region has: the last three pixels lie between paper and paper.
+    // The red beside the paper is no part of it.
+    const lined = (first: string, second: string): string[] => [
+      row('b', 24),
+      `${first}bbbbbbb`,
+      `${second}bbbb`,
+      row('b', 24),
+      row('d', 24),
+      row('d', 24),
+    ]
+    const gray = mix([0.5, INK], [0.5, PAPER])
+    const read = (t: number): string[] =>
+      settle(
+        lined(row('a', 17), `${row('1', 17)}222`),
+        lined(row('a', 17), row('c', 20)),
+        [INK, PAPER, gray, RED],
+        { 1: mix([0.6, INK], [0.4, PAPER]), 2: mix([t, INK], [1 - t, PAPER]) },
+      )
+    expect(read(0.6)).toEqual(lined(row('a', 17), row('a', 20)))
+    expect(read(0.4)).toEqual(lined(row('a', 17), `${row('a', 17)}bbb`))
+  })
+
   it('stay in the middle of a wide blur', () => {
     // From the ink to the paper in nine rows: beside the gray, the first two
     // are mostly ink and the last two mostly paper.
@@ -791,7 +844,50 @@ describe('settleSoftEdges — the soft end of a line', () => {
         y < 2 || y > 17 ? row('b', 36) : `bb${row('a', 12)}${end}bb`,
       )
     const settled = settle(bar('RRQQPPOONNMMLLKKJJII'), bar(row('c', 20)), PALETTE, cover)
-    expect(settled.slice(4, 16)).toEqual(bar(`aa${row('c', 18)}`).slice(4, 16))
+    expect(settled.slice(4, 16)).toEqual(bar(`a${row('c', 19)}`).slice(4, 16))
+  })
+
+  it('stays where the ink covers most of it in two strands', () => {
+    // Three rows that go on from a bar of the ink, most of them half covered:
+    // the middle one less than that, or as much as the outer ones.
+    const bar = (rows: readonly string[]): string[] => [
+      row('b', 26),
+      row('b', 26),
+      ...rows.map((end) => `${row('a', 12)}${end}bbbb`),
+      row('b', 26),
+      row('b', 26),
+    ]
+    const regions = bar([row('c', 10), row('c', 10), row('c', 10)])
+    /** The first seven pixels of the middle row past the bar. */
+    const settled = (middle: string): string =>
+      settle(bar(['LLLLLLLCCC', middle, 'LLLLLLLCCC']), regions, PALETTE, cover)[3].slice(12, 19)
+    expect(settled('KKKKKKKCCC')).toBe('aaaaaaa')
+    expect(settled('JJJJJJJCCC')).toBe('ccccccc')
+  })
+
+  it('goes to a line on no ground only in the color of its ink', () => {
+    const open = (end: string): string[] =>
+      line(40, end).map((pixels) => pixels.replaceAll('b', '.'))
+    const regions = open(row('c', 10))
+    const read = (level: number): string[] =>
+      settle(open(row('1', 10)), regions, [[230, 230, 230], PAPER, [128, 128, 128]], {
+        1: [level, level, level],
+        '.': PAPER,
+      })
+    expect(read(224)).toEqual(open(row('a', 10)))
+    expect(read(128)).toEqual(regions)
+    // A grain about that color, and paper past the end of a line on paper.
+    const grain = { 1: [88, 88, 88], 2: [168, 168, 168], '.': PAPER } as const
+    const middle: Palette = [[128, 128, 128], PAPER, [200, 200, 200]]
+    expect(settle(open('1212121212'), regions, middle, grain)).toEqual(regions)
+    const past = (end: string): string[] =>
+      line(40, end).map(
+        (pixels) => `${pixels.slice(0, 48)}${pixels.slice(48).replaceAll('b', '.')}`,
+      )
+    const held = past(row('c', 10))
+    expect(settle(past('RSRQSRQR11'), held, PALETTE, { ...cover, 1: PAPER, '.': PAPER })).toEqual(
+      held,
+    )
   })
 
   it('stays where it branches', () => {
@@ -885,6 +981,81 @@ describe('settleSoftEdges — the borders of the regions', () => {
         soft,
       ),
     ).toEqual(holed)
+  })
+
+  it('leaves a pixel on a level stretch between the two', () => {
+    // On the left four rows of a tone between the ink and the paper, mostly
+    // paper over eight columns; on the right a plain edge.
+    const across = (left: string, right: string): string[] =>
+      Array.from(
+        right,
+        (c, y) => `${left[y] === '1' ? row('1', 20) : row(left[y], 20)}${row(c, 40)}`,
+      )
+    const drawing = across('aa1111bb', 'aaaaambb').map((line) =>
+      line.replace(row('1', 20), `${row('1', 6)}${row('2', 8)}${row('1', 6)}`),
+    )
+    const soft = {
+      1: mix([0.6, INK], [0.4, PAPER]),
+      2: mix([0.4, INK], [0.6, PAPER]),
+      m: mix([0.5, INK], [0.5, PAPER]),
+    }
+    const settled = settle(drawing, across('aaaaaabb', 'aaaaaabb'), [INK, PAPER], soft)
+    expect(settled.map((line) => line.slice(0, 20))).toEqual([
+      ...Array.from({ length: 5 }, () => row('a', 20)),
+      `${row('a', 6)}${row('b', 8)}${row('a', 6)}`,
+      row('b', 20),
+      row('b', 20),
+    ])
+  })
+
+  it('leaves one where the edge is under a quarter as steep as the others are', () => {
+    // On the left an edge that fades by `step` a row, its border a row too low;
+    // on the right a plain edge, half covered along one row.
+    const fades = (step: number): string => {
+      const shades = 'mnopqrstuvwx'
+      const soft = Object.fromEntries(
+        Array.from(shades, (c, y) => {
+          const t = Math.max(0, Math.min(1, 0.5 + step * (5.5 - y)))
+          return [c, mix([t, INK], [1 - t, PAPER])]
+        }),
+      )
+      const drawing = Array.from(shades, (c, y) => `${row(c, 20)}${row('aaaaaa1bbbbb'[y], 40)}`)
+      const regions = Array.from('aaaaaaabbbbb', (c) => row(c, 60))
+      const half = mix([0.5, INK], [0.5, PAPER])
+      const settled = settle(drawing, regions, [INK, PAPER], { ...soft, 1: half })
+      return settled.map((line) => line[10]).join('')
+    }
+    expect(fades(0.12)).toBe('aaaaaaabbbbb')
+    expect(fades(0.13)).toBe('aaaaaabbbbbb')
+  })
+
+  it('keeps an island that would no longer be drawn, not the end of a line', () => {
+    const soft = {
+      1: mix([0.45, RED], [0.55, PAPER]),
+      2: mix([0.2, RED], [0.8, PAPER]),
+    }
+    const dot = (rows: readonly string[]): string[] => [
+      row('b', 11),
+      row('b', 11),
+      ...rows.map((middle) => `bbbb${middle}bbbb`),
+      row('b', 11),
+      row('b', 11),
+    ]
+    const drawing = dot(['212', '1c1', '212'])
+    const regions = dot(['ccc', 'ccc', 'ccc'])
+    expect(settle(drawing, regions, PALETTE, soft, 1, 1)).toEqual(dot(['bbb', 'bcb', 'bbb']))
+    const pale = dot(['222', '212', '222'])
+    expect(settle(pale, regions, PALETTE, soft, 1, 0)).toEqual(regions)
+    expect(settle(drawing, regions, PALETTE, soft, 1, 2)).toEqual(regions)
+    expect(settle(drawing, regions, PALETTE, soft, 1, 9)).toEqual(regions)
+    expect(settle(drawing, regions, PALETTE, soft, 1, 10)).toEqual(dot(['bbb', 'bcb', 'bbb']))
+    // A dash that starts at the ink.
+    const dash = (from: string): string[] => [
+      ...Array.from({ length: 3 }, () => `aaaa${row('b', 12)}`),
+      `aaaa${from.padEnd(12, 'b')}`,
+      ...Array.from({ length: 3 }, () => `aaaa${row('b', 12)}`),
+    ]
+    expect(settle(dash('c1111111'), dash(row('c', 8)), PALETTE, soft, 1, 4)).toEqual(dash('c'))
   })
 
   it('leaves the flat pixels where they are', () => {

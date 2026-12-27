@@ -22,10 +22,13 @@ import {
   RESID_MAX2,
   blendOf,
   gap2,
+  isSteep,
   meanReach2Of,
+  medianOf,
   paletteBlend,
   project,
   reach2Of,
+  slopeAcross,
 } from './mixture'
 
 /** Widest a hair is, in source pixels: two soft pixels side by side show no level of their own. */
@@ -48,8 +51,16 @@ const NEAR_FILLS = 40
 const isNear = (paletteRgb: Uint8Array, a: number, b: number): boolean =>
   gap2(paletteRgb, a, b) <= NEAR_FILLS * NEAR_FILLS
 
-/** What the steps read: the image, its regions and their colors, and the segmenter's marker bound. */
-interface Scene {
+/** What an image's plain edges are like ({@link readEdges}). */
+interface Edges {
+  /** Whether compression smeared their chroma. */
+  smeared: boolean
+  /** Their usual slope ({@link slopeAcross}), infinite where none shows. */
+  slope: number
+}
+
+/** What the steps read: the image, its edges, its regions and their colors, and the segmenter's marker bound. */
+interface Scene extends Edges {
   px: Uint8ClampedArray
   labels: LabelMap
   paletteRgb: Uint8Array
@@ -57,9 +68,8 @@ interface Scene {
   flatThreshold: number
   /** Working pixels per source pixel. */
   scale: number
-  /** What the image's plain edges are like ({@link readEdges}): whether compression smeared their chroma, and their usual slope. */
-  smeared: boolean
-  slope: number
+  /** The fewest working pixels a piece is drawn with. */
+  minArea: number
 }
 
 /**
@@ -389,9 +399,10 @@ const EDGE_PIECE_SHARE = 0.8
  *
  * - A thin piece ({@link isThin}) is nothing but edge: `EDGE_PIECE_SHARE` of its
  *   pixels are such blends and it has no flat core (`BAND_FLAT_SHARE`). All of it
- *   goes, a pixel off the blends to the side nearer in color. The piece may run
- *   between several pairs of regions, one after the other. A thicker one is left
- *   to {@link dissolveBlendBands}.
+ *   goes ({@link movePiece}) where it is as steep as a soft edge ({@link isSteep}),
+ *   none of it where it is flatter. The piece may run between several pairs of
+ *   regions, one after the other. A thicker one is left to
+ *   {@link dissolveBlendBands}.
  * - A cluster of such pixels, where the region is a hair wide, from which it goes
  *   on in one place at most: a spur along the edge, a speck. A line that goes on
  *   at both ends is one line that thins out — unless the cluster is an edge as
@@ -434,16 +445,44 @@ function returnEdgePixels(scene: Scene): number {
   const { members, start } = pieces
   for (let id = 0; id < pieces.border.length; id++) {
     const pixels = members.subarray(start[id], start[id + 1])
-    if (pixels.filter((p) => side[p] >= 0).length < EDGE_PIECE_SHARE * pixels.length) continue
+    const edge = Array.from(pixels.filter((p) => side[p] >= 0))
+    if (edge.length < EDGE_PIECE_SHARE * pixels.length) continue
     if (flatShare(scene, pieces, id) > BAND_FLAT_SHARE || !isThin(scene, pixels)) continue
-    for (const p of pixels) {
-      const to = side[p] >= 0 ? side[p] : nearer(scene, p, ways.a[p], ways.b[p])
-      if (to >= 0) moves.set(p, to)
-      side[p] = -1
-    }
+    if (isSteep(slopesOf(scene, edge, ways), scene.slope)) movePiece(scene, edge, ways, moves)
+    for (const p of edge) side[p] = -1
   }
   returnClusters(scene, ways, side, rim, moves)
   return apply(labels, moves)
+}
+
+/** The slopes ({@link slopeAcross}) that `pixels` show between the two ends of their ways. */
+const slopesOf = (
+  { px, labels, paletteRgb }: Scene,
+  pixels: readonly number[],
+  ways: Ways,
+): number[] =>
+  pixels.flatMap((p) => slopeAcross(px, labels, paletteRgb, p, ways.a[p], ways.b[p]) ?? [])
+
+/**
+ * Moves a whole piece to the regions it is the edge between, `edge` being its
+ * pixels that lie on one: each pixel to the nearer in color of the two that the
+ * nearest of `edge`, through the piece, lies between.
+ */
+function movePiece(
+  scene: Scene,
+  edge: readonly number[],
+  ways: Ways,
+  moves: Map<number, number>,
+): void {
+  const { labels } = scene
+  /** The pixel of `edge` each one is read with. */
+  const from = new Map(edge.map((p) => [p, p]))
+  for (const [p, e] of from) {
+    moves.set(p, nearer(scene, p, ways.a[e], ways.b[e]))
+    eachNeighbor(labels, p, (q) => {
+      if (labels.data[q] === labels.data[p] && !from.has(q)) from.set(q, e)
+    })
+  }
 }
 
 /** The second case of {@link returnEdgePixels}: its clusters, moved each pixel to its `side`. */
@@ -523,33 +562,8 @@ function isPlainEdge(scene: Scene, cluster: readonly number[], ways: Ways): bool
     span((p) => Math.floor(p / w)),
   )
   if (run < EDGE_RUN * scene.scale) return false
-  const slopes = cluster.flatMap((p) => slopeAcross(scene, p, ways.a[p], ways.b[p]) ?? [])
+  const slopes = slopesOf(scene, cluster, ways)
   return slopes.length > 0 && medianOf(slopes) >= EDGE_STEEPNESS * scene.slope
-}
-
-/** The middle one of `values`, the higher of two. */
-const medianOf = (values: number[]): number => values.toSorted((a, b) => a - b)[values.length >> 1]
-
-/** Share of either color past which a pixel lies too far from the middle of their edge to tell its slope. */
-const EDGE_MIDDLE = 0.75
-
-/**
- * How much the share of `a` in the blends of labels `a` and `b` changes per pixel
- * at `p`, or null away from the middle of their edge (`EDGE_MIDDLE`).
- */
-function slopeAcross(
-  { px, labels, paletteRgb }: Scene,
-  p: number,
-  a: number,
-  b: number,
-): number | null {
-  const { width: w, height: h } = labels
-  const share = (q: number): number => blendOf(px, q, paletteRgb, a, b).t
-  if (Math.max(share(p), 1 - share(p)) > EDGE_MIDDLE) return null
-  const x = p % w
-  const across = share(x > 0 ? p - 1 : p) - share(x + 1 < w ? p + 1 : p)
-  const down = share(p >= w ? p - w : p) - share(p + w < w * h ? p + w : p)
-  return Math.hypot(across, down) / 2
 }
 
 /** How many separate places (8-connected) `pixels` form, in an image `w` wide. */
@@ -592,8 +606,8 @@ const FIELD_STEPS = 4
  * How a stroke that thins out reads along its length: the ink's coverage falls
  * by `TAPER_FALL` from its first third to its last, the ink covers `TAPER_COVER`
  * of it on average — less is a shade the line runs into — and `TAPER_STRAND` of
- * the way it is one strand: a piece that goes around an outline, or branches, is
- * no end of a line.
+ * the way it is one strand, and so is what the ink covers half of: a piece that
+ * goes around an outline, or branches, is no end of a line, nor is a dark grain.
  */
 const TAPER_FALL = 0.25
 const TAPER_COVER = 0.25
@@ -734,6 +748,7 @@ function readStroke(
   }
   if (explained < STROKE_EXPLAINED * size) return null
   if (off[0] ** 2 + off[1] ** 2 + off[2] ** 2 > meanReach2Of(apart ** 2)) return null
+  const inked = new Set(pixels.filter((_, j) => cover[j] >= 0.5))
   // The way from the ink: each round of `front` is one working pixel farther.
   let front = Array.from(pixels.filter((p) => touches(labels, p, ink)))
   for (const p of front) steps[p] = 0
@@ -741,7 +756,8 @@ function readStroke(
   let single = 0
   while (front.length > 0) {
     far++
-    if (placesOf(front, w) === 1) single++
+    const dark = front.filter((p) => inked.has(p))
+    if (placesOf(front, w) === 1 && placesOf(dark, w) <= 1) single++
     const next: number[] = []
     for (const p of front) {
       eachNeighbor(labels, p, (q) => {
@@ -783,19 +799,19 @@ interface InkBlend {
 
 /**
  * The blend of `ink` over a mix of the two fields nearest to pixel `p`. A pixel
- * with no field beside it is ink.
+ * with no field beside it can only be ink, whole.
  */
 function inkBlend(scene: Scene, p: number, ink: number, a: number, b: number): InkBlend {
   const { px, paletteRgb } = scene
   const pr = px[p * 4]
   const pg = px[p * 4 + 1]
   const pb = px[p * 4 + 2]
-  const best: InkBlend = { t: 1, color: [pr, pg, pb], resid2: 0, apart2: 0 }
-  if (a < 0) return best
-  best.resid2 = Infinity
   const ir = paletteRgb[ink * 3]
   const ig = paletteRgb[ink * 3 + 1]
   const ib = paletteRgb[ink * 3 + 2]
+  const best: InkBlend = { t: 1, color: [ir, ig, ib], resid2: off2(scene, p, ink), apart2: 0 }
+  if (a < 0) return best
+  best.resid2 = Infinity
   for (let k = a === b ? FIELD_STEPS : 0; k <= FIELD_STEPS; k++) {
     const u = k / FIELD_STEPS
     const fr = u * paletteRgb[a * 3] + (1 - u) * paletteRgb[b * 3]
@@ -882,21 +898,69 @@ function settleJunctions(scene: Scene): number {
 const SIDE_REACH = 2
 
 /**
+ * Least slope at which half coverage tells where a border runs, as a share of the
+ * usual one of the image's edges: on a tone the drawing holds between the two
+ * colors it follows the grain.
+ */
+const SIDE_STEEPNESS = 0.25
+
+/**
  * Gives each soft pixel on the border of two regions, no third within a source
  * pixel of it, to the other one where that covers more than half of it: the
- * pixel is a blend of the two ({@link edgeReach2}). A border moves by
- * `SIDE_REACH` at most, a working pixel a round.
+ * pixel is a blend of the two ({@link edgeReach2}), on no level stretch between
+ * them (`SIDE_STEEPNESS`). A border moves by `SIDE_REACH` at most, a working pixel
+ * a round.
+ *
+ * An island too small to reach its full color covers less than half of most of
+ * its pixels: one that would no longer be drawn stays as it was
+ * ({@link restoreIslands}).
  */
 function settleSides(scene: Scene): number {
-  const { px, labels, paletteRgb } = scene
-  return settleBorders(scene, SIDE_REACH * scene.scale, (moves, p, around, _times, open) => {
+  const { px, labels, paletteRgb, scale, slope } = scene
+  const before = labels.data.slice()
+  const pieces = piecesOf(labels)
+  const moved = settleBorders(scene, SIDE_REACH * scale, (moves, p, around, _times, open) => {
     if (around.length !== 2 || open) return
     const l = labels.data[p]
     const other = around[0] === l ? around[1] : around[0]
     const { t, resid2 } = blendOf(px, p, paletteRgb, other, l)
-    if (t > 0.5 && resid2 <= edgeReach2(scene, gap2(paletteRgb, other, l))) moves.set(p, other)
+    if (t <= 0.5 || resid2 > edgeReach2(scene, gap2(paletteRgb, other, l))) return
+    const steep = slopeAcross(px, labels, paletteRgb, p, other, l)
+    if (steep !== null && slope !== Infinity && steep < SIDE_STEEPNESS * slope) return
+    moves.set(p, other)
   })
+  return moved - restoreIslands(scene, before, pieces)
 }
+
+/**
+ * Gives their pixels back to the islands that are no longer drawn: the `pieces`
+ * of the labels `before` that lie in one region, and had `minArea` pixels or more
+ * of which fewer are left. Returns how many go back.
+ */
+function restoreIslands({ labels, minArea }: Scene, before: Int32Array, pieces: Pieces): number {
+  const { data } = labels
+  const { members, start, border } = pieces
+  let restored = 0
+  for (let id = 0; id < border.length; id++) {
+    const pixels = members.subarray(start[id], start[id + 1])
+    const own = before[pixels[0]]
+    const lost = pixels.filter((p) => data[p] !== own)
+    if (pixels.length < minArea || pixels.length - lost.length >= minArea) continue
+    const around = new Set<number>()
+    for (const p of pixels) {
+      eachNeighbor(labels, p, (q) => {
+        if (before[q] !== own) around.add(before[q])
+      })
+    }
+    if (around.size > 1) continue
+    for (const p of lost) data[p] = own
+    restored += lost.length
+  }
+  return restored
+}
+
+/** What tells the soft pixels of the regions. */
+type SoftPixels = Pick<Scene, 'labels' | 'gradient' | 'flatThreshold' | 'scale'>
 
 /** Reads one soft border pixel of {@link settleBorders} and may put it in `moves`. */
 type BorderReader = (
@@ -913,8 +977,11 @@ type BorderReader = (
  * Calls `read` on every soft pixel at the border of its region and applies the
  * moves it makes, up to `rounds` times over.
  */
-function settleBorders(scene: Scene, rounds: number, read: BorderReader): number {
-  const { labels, gradient, flatThreshold, scale } = scene
+function settleBorders(
+  { labels, gradient, flatThreshold, scale }: SoftPixels,
+  rounds: number,
+  read: BorderReader,
+): number {
   const { width: w, height: h, data } = labels
   const r = Math.round(scale)
   const around: number[] = []
@@ -972,25 +1039,35 @@ const SMEARED_EDGES = 0.01
  * What the image's plain edges are like, read in the soft pixels on the border of
  * two regions with no third within a source pixel. They are smeared where more
  * than half of those pixels lie farther than `SMEARED_EDGES` from the blends of
- * the two; their usual slope is the median one ({@link slopeAcross}), infinite
- * where none shows. Fills nearer than `NEAR_FILLS` are left out: rounding is a
- * good part of the distance between them.
+ * the two; their usual slope is the median one. Fills nearer than `NEAR_FILLS`
+ * are left out: rounding is a good part of the distance between them. The
+ * parameters are those of {@link settleSoftEdges}; `labels` stays as it is.
  */
-function readEdges(scene: Scene): Pick<Scene, 'smeared' | 'slope'> {
-  const { px, paletteRgb } = scene
+export function readEdges(
+  { data: px }: RasterImage,
+  labels: LabelMap,
+  paletteRgb: Uint8Array,
+  gradient: Float32Array,
+  flatThreshold: number,
+  scale = 1,
+): Edges {
   let read = 0
   let off = 0
   const slopes: number[] = []
-  settleBorders(scene, 1, (_moves, p, around, _times, open) => {
-    if (around.length !== 2 || open) return
-    const [a, b] = around
-    if (isNear(paletteRgb, a, b)) return
-    const { resid2 } = blendOf(px, p, paletteRgb, a, b)
-    read++
-    if (resid2 > SMEARED_EDGES * SMEARED_EDGES * gap2(paletteRgb, a, b)) off++
-    const slope = slopeAcross(scene, p, a, b)
-    if (slope !== null) slopes.push(slope)
-  })
+  settleBorders(
+    { labels, gradient, flatThreshold, scale },
+    1,
+    (_moves, p, around, _times, open) => {
+      if (around.length !== 2 || open) return
+      const [a, b] = around
+      if (isNear(paletteRgb, a, b)) return
+      const { resid2 } = blendOf(px, p, paletteRgb, a, b)
+      read++
+      if (resid2 > SMEARED_EDGES * SMEARED_EDGES * gap2(paletteRgb, a, b)) off++
+      const slope = slopeAcross(px, labels, paletteRgb, p, a, b)
+      if (slope !== null) slopes.push(slope)
+    },
+  )
   return { smeared: 2 * off > read, slope: slopes.length > 0 ? medianOf(slopes) : Infinity }
 }
 
@@ -1194,8 +1271,9 @@ function meanAround(field: Float32Array, w: number, h: number, p: number, r: num
  *
  * Mutates `labels`; `paletteRgb` is the RGB bytes per label, `gradient` the
  * segmenter's per-pixel gradient magnitude and `flatThreshold` its marker bound,
- * `scale` the working pixels per source pixel, in which every length is read.
- * Returns the number of pixels moved. Deterministic.
+ * `scale` the working pixels per source pixel, in which every length is read,
+ * `minArea` the fewest working pixels a piece is drawn with, and `edges` what the
+ * image's plain edges are like. Returns the number of pixels moved. Deterministic.
  */
 export function settleSoftEdges(
   image: RasterImage,
@@ -1204,6 +1282,8 @@ export function settleSoftEdges(
   gradient: Float32Array,
   flatThreshold: number,
   scale = 1,
+  minArea = 1,
+  edges = readEdges(image, labels, paletteRgb, gradient, flatThreshold, scale),
 ): number {
   const scene: Scene = {
     px: image.data,
@@ -1212,10 +1292,9 @@ export function settleSoftEdges(
     gradient,
     flatThreshold,
     scale,
-    smeared: false,
-    slope: Infinity,
+    minArea: Math.max(1, minArea),
+    ...edges,
   }
-  Object.assign(scene, readEdges(scene))
   let moved = 0
   for (const step of [
     returnLines,

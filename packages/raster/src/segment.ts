@@ -46,7 +46,8 @@
  *      marker seeded there grows along the whole ramp as a band of the blend
  *      color (a rosy line between an orange field and a blue outline). A thin
  *      band like that, whose pixels are blends of the two regions it runs
- *      between, dissolves back into them; a hair that runs across one field
+ *      between and which is about as steep as the image's plain edges
+ *      (`readEdges`), dissolves back into them; a hair that runs across one field
  *      from outline to outline, a stroke of their ink too thin to reach full
  *      coverage, goes to the outline whose ink it is (`dissolveBlendBands`).
  *   7. Each pixel of a soft edge then goes to a color that covers it: a thin
@@ -76,7 +77,7 @@ import type { BinaryMask, LabelMap, RasterImage } from '@trazor/core'
 import { toOklabBuffer } from './convert'
 import { dissolveBlendBands, returnSeamPixels } from './mixture'
 import { representedRegions } from './represent'
-import { allAround, settleSoftEdges } from './settle'
+import { allAround, readEdges, settleSoftEdges } from './settle'
 import { unmixThinInks } from './unmix'
 
 export interface SegmentOptions {
@@ -1239,9 +1240,10 @@ export function segmentRegions(image: RasterImage, opts: SegmentOptions = {}): S
   // ---- 5. A seam a third region captured goes back to the two it separates ----
   returnSeamPixels(image, labels, paletteRgb, scale)
   // ---- 6. A thin band of blend colors dissolves into the two regions it runs between ----
-  dissolveBlendBands(image, labels, paletteRgb, grad, flatThreshold, scale)
+  const edges = readEdges(image, labels, paletteRgb, grad, flatThreshold, scale)
+  dissolveBlendBands(image, labels, paletteRgb, grad, flatThreshold, scale, edges.slope)
   // ---- 7. Each pixel of a soft edge goes to a color that covers it ----
-  settleSoftEdges(image, labels, paletteRgb, grad, flatThreshold, scale)
+  settleSoftEdges(image, labels, paletteRgb, grad, flatThreshold, scale, minArea, edges)
   for (let p = 0; p < n; p++) {
     if (out[p] >= 0) counts[out[p]]++
   }

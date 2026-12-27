@@ -433,6 +433,52 @@ const BAND_RAMP_SPREAD = 0.2
 export const BAND_FLAT_SHARE = 0.05
 
 /**
+ * Least slope of a band of blend colors, as a share of the usual one of the
+ * image's plain edges, for it to be a soft edge between its two sides: a band
+ * the drawing holds there has a width of its own to cross besides its edges.
+ */
+const BAND_STEEPNESS = 0.4
+
+/** Share of either color past which a pixel lies too far from the middle of their edge to tell its slope. */
+const EDGE_MIDDLE = 0.75
+
+/**
+ * How much the share of `a` in the blends of labels `a` and `b` changes per pixel
+ * at `p`, or null away from the middle of their edge (`EDGE_MIDDLE`).
+ */
+export function slopeAcross(
+  px: Uint8ClampedArray,
+  { width: w, height: h }: LabelMap,
+  paletteRgb: Uint8Array,
+  p: number,
+  a: number,
+  b: number,
+): number | null {
+  const share = (q: number): number => blendOf(px, q, paletteRgb, a, b).t
+  if (Math.max(share(p), 1 - share(p)) > EDGE_MIDDLE) return null
+  const x = p % w
+  /** The change along one axis, between the pixels on either side that the image holds. */
+  const along = (step: number, before: boolean, after: boolean): number => {
+    if (!before && !after) return 0
+    const change = share(before ? p - step : p) - share(after ? p + step : p)
+    return change / (Number(before) + Number(after))
+  }
+  return Math.hypot(along(1, x > 0, x + 1 < w), along(w, p >= w, p + w < w * h))
+}
+
+/** The middle one of `values`, the higher of two. */
+export const medianOf = (values: readonly number[]): number =>
+  values.toSorted((a, b) => a - b)[values.length >> 1]
+
+/**
+ * Whether a band whose pixels have `slopes` ({@link slopeAcross}) is as steep as a
+ * soft edge (`BAND_STEEPNESS`), `usual` being the usual slope of the image's plain
+ * edges, infinite where none shows. Where either is unknown it is.
+ */
+export const isSteep = (slopes: readonly number[], usual: number): boolean =>
+  slopes.length === 0 || usual === Infinity || medianOf(slopes) >= BAND_STEEPNESS * usual
+
+/**
  * Least coverage of an outline's ink, read in lightness against the field, that
  * a hair's darkest pixel must reach for the hair to be a stroke of that ink: a
  * stroke thins away from the outline it leaves, but where it joins it, it is the
@@ -470,9 +516,11 @@ const BAND_ROUNDS = 2
  * `BAND_MEAN_RESID2`) and `BAND_EXPLAINED` of its pixels are blends too. A hair
  * — nowhere three pixels thick — goes on that alone; a thicker band must also
  * read as a ramp across it (`BAND_RAMP_SPREAD`) with no flat core
- * (`BAND_FLAT_SHARE`), so a stroke drawn in an intermediate color is kept. A
- * line within one field, or one whose color is off the segment (a dark outline
- * between two colors), is never touched as a band.
+ * (`BAND_FLAT_SHARE`), so a stroke drawn in an intermediate color is kept. Both
+ * are as steep as a soft edge ({@link isSteep}): grain spreads the coverage of a
+ * band the drawing holds, and leaves its slope. A line within one field, or one
+ * whose color is off the segment (a dark outline between two colors), is never
+ * touched as a band.
  *
  * A hair within one field that runs from outline to outline is a stroke of the
  * outlines' ink too thin to reach full coverage — compression gives it the
@@ -484,8 +532,10 @@ const BAND_ROUNDS = 2
  * Mutates `labels`; `paletteRgb` is the RGB bytes per label, `gradient` the
  * segmenter's per-pixel gradient magnitude and `flatThreshold` its marker bound,
  * `scale` the working pixels per source pixel (widths and the hair test are in
- * source pixels). Returns the number of pixels moved. Deterministic: each pass decides every
- * component on the labels as they were and applies the moves after the scan.
+ * source pixels), `slope` the usual slope of the image's plain edges
+ * (`readEdges` in `settle.ts`), infinite where it is not known. Returns the
+ * number of pixels moved. Deterministic: each pass decides every component on the
+ * labels as they were and applies the moves after the scan.
  */
 export function dissolveBlendBands(
   image: RasterImage,
@@ -494,10 +544,11 @@ export function dissolveBlendBands(
   gradient: Float32Array,
   flatThreshold: number,
   scale = 1,
+  slope = Infinity,
 ): number {
   let moved = 0
   for (let round = 0; round < BAND_ROUNDS; round++) {
-    const m = dissolveBandsOnce(image, labels, paletteRgb, gradient, flatThreshold, scale)
+    const m = dissolveBandsOnce(image, labels, paletteRgb, gradient, flatThreshold, scale, slope)
     if (m === 0) break
     moved += m
   }
@@ -512,6 +563,7 @@ function dissolveBandsOnce(
   gradient: Float32Array,
   flatThreshold: number,
   scale: number,
+  slope: number,
 ): number {
   const { width: w, height: h, data } = labels
   const k = labels.count
@@ -667,6 +719,12 @@ function dissolveBandsOnce(
       const spread = sorted[Math.floor(0.8 * (len - 1))] - sorted[Math.floor(0.2 * (len - 1))]
       if (spread < BAND_RAMP_SPREAD) continue
     }
+    const slopes: number[] = []
+    for (let j = 0; j < len; j++) {
+      const across = slopeAcross(px, labels, paletteRgb, members[j], a, b)
+      if (across !== null) slopes.push(across)
+    }
+    if (!isSteep(slopes, slope)) continue
     for (let j = 0; j < len; j++) target[members[j]] = ts[j] >= 0.5 ? a : b
   }
   for (let i = 0; i < n; i++) {

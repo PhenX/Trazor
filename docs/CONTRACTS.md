@@ -296,7 +296,9 @@ export function returnSeamPixels(
 // included (70 % within 12 levels, or a fifth of the A–B distance — a compressed edge smears its chroma
 // by as much as the contrast across it). A hair (nowhere 3 px thick) goes on that; a thicker band must also
 // spread its coverage like a ramp (P80 − P20 ≥ 0.2) and hold no flat core (`gradient` < `flatThreshold`
-// on ≤ 5 % of it), so a stroke in an intermediate color stays. Each pixel goes to A where its coverage
+// on ≤ 5 % of it), so a stroke in an intermediate color stays. Either must be as steep as a soft edge: the
+// median change of its coverage per pixel, where neither color is over ¾, ≥ 0.4 of `slope`, the usual one
+// of the image's edges (default Infinity: not known, no such test). Each pixel goes to A where its coverage
 // of A is ≥ ½, else to B; two passes. A thin hair bordered only by one lighter field and by darker
 // outlines (each ≤ a quarter of its border) whose outline contacts span half its extent and whose
 // darkest pixel reaches 0.9 of an outline's lightness against the field is a stroke of that outline's
@@ -312,6 +314,7 @@ export function dissolveBlendBands(
   gradient: Float32Array, // per-pixel gradient magnitude, w*h
   flatThreshold: number,
   scale?: number,
+  slope?: number,
 ): number
 
 // convert.ts
@@ -535,7 +538,9 @@ export function fitRegionGradients(
   moves the mean of that block by half a quantization step at most.
 - After the merge, a seam a third region captured goes back to the two regions
   it separates (`returnSeamPixels`), and a thin band of blend colors grown along
-  a soft edge dissolves into the two it runs between, while a hair running
+  a soft edge dissolves into the two it runs between where it is ≥ 0.4 times as
+  steep as the image's edges between two regions usually are (the median change of
+  the two colors' shares per pixel, where neither is over ¾), while a hair running
   across one field from outline to outline goes to the outline whose ink it is
   (`dissolveBlendBands`).
 - Then each pixel of a soft edge, off any flat core, goes to a color that covers it
@@ -549,27 +554,29 @@ export function fitRegionGradients(
     with it where a blend of the ink and another color explains them twice as well
     as any blend of the region's own.
   - The pixels of an edge between two regions go back from a third that holds
-    them: all of a thin piece without a flat core of which they are 80 % (thin: at
-    most 15 % of its pixels have only their own region within a source pixel); or a
+    them: all of a thin piece without a flat core of which they are 80 % and which
+    is ≥ 0.4 times as steep as the image's edges usually are (thin: at most 15 % of
+    its pixels have only their own region within a source pixel), its other pixels
+    to the nearer in color of the two that the nearest of them lies between; or a
     cluster where the third is ≤ 2 source pixels wide, touching the side it goes
     to, from which the third goes on in one place at most — or in several, along
-    ≥ 24 source pixels of an edge at least 0.8 times as steep there (the median
-    change of the two colors' shares per pixel, where neither is over ¾) as the
-    image's edges between two regions usually are. A pixel of the cluster is the
+    ≥ 24 source pixels of an edge ≥ 0.8 times as steep. A pixel of the cluster is the
     third's own rim, and stays, unless a blend of the two explains it twice as well
     as one of the third and either; a third in a blend of the two, clear of both,
     has no such rim.
   - A piece without a flat core (mean width ≤ 6 source pixels) that goes on from a
     region without running beside it, 80 % of its pixels blends of that region's ink
     and the fields beside them and their mean too, goes back to it: as far as the
-    ink covers half of it where it thins out along one strand and the ink covers ¼
-    of it on average, whole where it is thin as above, the ink covers ¾ of it all
-    along and is a line there (mean width ≤ 12 source pixels, three times the
-    piece's area).
+    ink covers half of it where it thins out along one strand, as do the pixels the
+    ink covers half of, and the ink covers ¼ of it on average; whole where it is
+    thin as above, the ink covers ¾ of it all along and is a line there (mean width
+    ≤ 12 source pixels, three times the piece's area).
   - A pixel with three regions within a source pixel of it goes to the one that
     covers most of it, read as the nearest blend of three colors (within 40 levels).
   - A pixel on the border of two goes to the other where that covers more than half
-    of it, up to 2 source pixels deep.
+    of it, up to 2 source pixels deep, except on a stretch under 0.25 times as steep
+    as the image's edges usually are. An island in one region that had
+    `minRegionArea` pixels and would be left with fewer keeps them all.
   - The border of two fills ≤ 40 levels apart runs where the mean color within 3
     source pixels crosses halfway between them, moving only pixels whose color the
     noise of the fills' flat pixels can have taken that far: a drawing without
