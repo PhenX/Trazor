@@ -300,7 +300,8 @@ export function returnSeamPixels(
 // median change of its coverage per pixel, where neither color is over ¾, ≥ 0.4 of `slope`, the usual one
 // of the image's edges (default Infinity: not known, no such test). Where under half its pixels lie there, a
 // line may hold a color near A's or B's between two such rims: the change per pixel over 4t(1 − t), t the
-// coverage (up to 0.95 of either color), must then reach 0.6 of `slope` on three quarters of the band too.
+// coverage (up to 0.95 of either color), must then reach 0.6 of `slope` on three quarters of the band too;
+// a pixel past that share of a color and over 24 levels from it is level: ink darker than a dark fill.
 // Each pixel goes to A where its coverage
 // of A is ≥ ½, else to B; two passes. A thin hair bordered only by one lighter field and by darker
 // outlines (each ≤ a quarter of its border) whose outline contacts span half its extent and whose
@@ -556,7 +557,8 @@ export function fitRegionGradients(
     core and with ≥ 8 source pixels at most half as far from the ink as from any of
     them. A color around them within 40 levels of the ink counts as the ink, and a
     fill's own color taken at most twice as far past itself as the image's edges
-    usually take theirs, as sharpening does, shows no ink. The
+    usually take theirs, as sharpening does, shows no ink — read a source pixel
+    from the border, and not where the next pixel in holds it, as a line does. The
     soft pixels next to the line, up to 2 source pixels from it, leave the region
     with it where a blend of the ink and another color explains them twice as well
     as any blend of the region's own.

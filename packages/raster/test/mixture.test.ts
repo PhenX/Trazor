@@ -239,6 +239,23 @@ describe('isSteep', () => {
     expect(steep(line, [9, 10, 11, 12], 0.25)).toBe(false)
   })
 
+  it('is false for a line past the darker color, unless it is as near that as grain takes it', () => {
+    // White, a rim, two columns of `ink` and a fill 40 levels bright.
+    const past = (ink: number): boolean => {
+      const [w, h] = [12, 9]
+      const image = rasterOf(w, h, (x) => {
+        const v = x < 4 ? 250 : x === 4 ? 145 : x < 7 ? ink : 40
+        return [v, v, v, 255]
+      })
+      const labels: LabelMap = { width: w, height: h, data: new Int32Array(w * h), count: 2 }
+      const pixels = Array.from({ length: h }, (_, y) => [4, 5, 6].map((x) => y * w + x)).flat()
+      const colors = Uint8Array.from([250, 250, 250, 40, 40, 40])
+      return isSteep(image.data, labels, colors, pixels, () => [0, 1], 0.5)
+    }
+    expect(past(24)).toBe(false)
+    expect(past(28)).toBe(true)
+  })
+
   it('is true where nothing tells, all of the band in one of the two colors', () => {
     const faint = (x: number): number => (x < 9 ? 1 : x < 13 ? 0.97 : 0)
     expect(steep(faint, [9, 10, 11], 0.25)).toBe(true)

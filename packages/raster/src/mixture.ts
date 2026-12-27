@@ -446,6 +446,12 @@ const EDGE_MIDDLE = 0.75
 const EDGE_END = 0.95
 
 /**
+ * How far (sRGB levels) a pixel past `EDGE_END` of a color may be from it and still
+ * be that color, as noise takes it; one further off has a color of its own.
+ */
+const EDGE_END_REACH = 24
+
+/**
  * Least slope of the levelest quarter of a band that lies mostly past
  * `EDGE_MIDDLE`, each pixel's read for the middle, as a share of the usual one:
  * a line in a color near that of one side holds it over part of its width.
@@ -488,6 +494,20 @@ function changeAt(
   return Math.hypot(along(1, x > 0, x + 1 < w), along(w, p >= w, p + w < w * h))
 }
 
+/** Whether pixel `p` lies within `reach` (sRGB levels) of the color of label `l`. */
+function isColor(
+  px: Uint8ClampedArray,
+  p: number,
+  paletteRgb: Uint8Array,
+  l: number,
+  reach: number,
+): boolean {
+  const dr = px[p * 4] - paletteRgb[l * 3]
+  const dg = px[p * 4 + 1] - paletteRgb[l * 3 + 1]
+  const db = px[p * 4 + 2] - paletteRgb[l * 3 + 2]
+  return dr * dr + dg * dg + db * db <= reach * reach
+}
+
 /** The middle one of `values`, the higher of two. */
 export const medianOf = (values: readonly number[]): number =>
   values.toSorted((a, b) => a - b)[values.length >> 1]
@@ -502,8 +522,9 @@ export const medianOf = (values: readonly number[]): number =>
  * near that of one side, and its rims alone lie in the middle: its other pixels
  * tell too (`LEVEL_STEEPNESS`). On an edge the slope falls with the share `t` of a
  * color as `4t(1 − t)`, the slope of a logistic curve, so each one's is divided
- * by that; past `EDGE_END` it says nothing. Where the slope is unknown it is
- * steep.
+ * by that; past `EDGE_END` it says nothing where the pixel has that side's color,
+ * and is level where it lies beyond it (`EDGE_END_REACH`), as black does beside a
+ * dark fill. Where the slope is unknown it is steep.
  */
 export function isSteep(
   px: Uint8ClampedArray,
@@ -520,7 +541,10 @@ export function isSteep(
     const [a, b] = sides(p)
     const { t } = blendOf(px, p, paletteRgb, a, b)
     const most = Math.max(t, 1 - t)
-    if (most > EDGE_END) continue
+    if (most > EDGE_END) {
+      if (!isColor(px, p, paletteRgb, t > 0.5 ? a : b, EDGE_END_REACH)) all.push(0)
+      continue
+    }
     const slope = changeAt(px, labels, paletteRgb, p, a, b)
     all.push(slope / (4 * t * (1 - t)))
     if (most <= EDGE_MIDDLE) middle.push(slope)

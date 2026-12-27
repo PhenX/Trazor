@@ -1094,12 +1094,66 @@ const SMEARED_EDGES = 0.01
 const OVERSHOOT_ROOM = 0.1
 
 /**
+ * Least share of the way past its region's color a source pixel in from the border
+ * that a line still goes one further in: what sharpening adds beside an edge fades.
+ */
+const OVERSHOOT_HOLDS = 0.9
+
+/** The label at (`x`, `y`), -1 outside the image. */
+const labelAt = ({ width, height, data }: LabelMap, x: number, y: number): number =>
+  x >= 0 && y >= 0 && x < width && y < height ? data[y * width + x] : -1
+
+/** Whether a fill of label `own` has that room past its color, away from label `other`'s. */
+function hasRoom(paletteRgb: Uint8Array, own: number, other: number): boolean {
+  for (let m = 0; m < 3; m++) {
+    const o = paletteRgb[own * 3 + m]
+    const past = o + OVERSHOOT_ROOM * (o - paletteRgb[other * 3 + m])
+    if (past < 0 || past > 255) return false
+  }
+  return true
+}
+
+/**
+ * How far past its color sharpening takes the region `own` at pixel `p` of its
+ * border with `other` ({@link pastOwn}): as far as `p` or the pixel of the region a
+ * source pixel, `r` working ones, further from `other` goes, and no way where the
+ * next one on holds it (`OVERSHOOT_HOLDS`), as a line drawn along the border does.
+ */
+function overshootAt(
+  px: Uint8ClampedArray,
+  labels: LabelMap,
+  paletteRgb: Uint8Array,
+  p: number,
+  own: number,
+  other: number,
+  r: number,
+): number {
+  const { width: w } = labels
+  const x = p % w
+  const y = (p - x) / w
+  let past = pastOwn(px, p, paletteRgb, own, other)
+  let further = 0
+  for (let k = 0; k < 4; k++) {
+    const dx = k === 0 ? 1 : k === 1 ? -1 : 0
+    const dy = k === 2 ? 1 : k === 3 ? -1 : 0
+    if (labelAt(labels, x - dx, y - dy) !== other) continue
+    if (labelAt(labels, x + r * dx, y + r * dy) !== own) continue
+    const step = r * (dy * w + dx)
+    const at = pastOwn(px, p + step, paletteRgb, own, other)
+    if (at <= past) continue
+    past = at
+    const holds = labelAt(labels, x + 2 * r * dx, y + 2 * r * dy) === own
+    further = holds ? pastOwn(px, p + 2 * step, paletteRgb, own, other) : 0
+  }
+  return further >= OVERSHOOT_HOLDS * past ? 0 : past
+}
+
+/**
  * What the image's plain edges are like, read in the soft pixels on the border of
  * two regions with no third within a source pixel. They are smeared where more
  * than half of those pixels lie farther than `SMEARED_EDGES` from the blends of
- * the two; their usual slope is the median one, and so is their overshoot, each
- * pixel's the farthest past its region's color that it and its neighbors in the
- * region go ({@link pastOwn}). Fills nearer than `NEAR_FILLS` are left out:
+ * the two; their usual slope is the median one, and so is their overshoot
+ * ({@link overshootAt}). Fills nearer than `NEAR_FILLS` are left out:
  * rounding is a good part of the distance between them. The parameters are those
  * of {@link settleSoftEdges}; `labels` stays as it is.
  */
@@ -1115,12 +1169,7 @@ export function readEdges(
   let off = 0
   const slopes: number[] = []
   const pasts: number[] = []
-  const hasRoom = (own: number, other: number): boolean =>
-    [0, 1, 2].every((m) => {
-      const o = paletteRgb[own * 3 + m]
-      const past = o + OVERSHOOT_ROOM * (o - paletteRgb[other * 3 + m])
-      return past >= 0 && past <= 255
-    })
+  const r = Math.round(scale)
   settleBorders(
     { labels, gradient, flatThreshold, scale },
     1,
@@ -1135,13 +1184,9 @@ export function readEdges(
       if (slope !== null) slopes.push(slope)
       const own = labels.data[p]
       const other = own === a ? b : a
-      if (!hasRoom(own, other)) return
-      let past = pastOwn(px, p, paletteRgb, own, other)
-      eachNeighbor(labels, p, (q) => {
-        if (labels.data[q] !== own) return
-        past = Math.max(past, pastOwn(px, q, paletteRgb, own, other))
-      })
-      pasts.push(past)
+      if (hasRoom(paletteRgb, own, other)) {
+        pasts.push(overshootAt(px, labels, paletteRgb, p, own, other, r))
+      }
     },
   )
   return {
