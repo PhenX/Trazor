@@ -47,9 +47,10 @@
  *      color (a rosy line between an orange field and a blue outline). A thin
  *      band like that, whose pixels are blends of the two regions it runs
  *      between and which is about as steep as the image's plain edges
- *      (`readEdges`), dissolves back into them; a hair that runs across one field
- *      from outline to outline, a stroke of their ink too thin to reach full
- *      coverage, goes to the outline whose ink it is (`dissolveBlendBands`).
+ *      (`readEdges`), level nowhere, dissolves back into them; a hair that runs
+ *      across one field from outline to outline, a stroke of their ink too thin
+ *      to reach full coverage, goes to the outline whose ink it is
+ *      (`dissolveBlendBands`).
  *   7. Each pixel of a soft edge then goes to a color that covers it: a thin
  *      outline in the color of the dark fill beside it, the specks and dashes a
  *      third fill leaves along an edge, the washed-out end of a line, a corner

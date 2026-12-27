@@ -298,7 +298,10 @@ export function returnSeamPixels(
 // spread its coverage like a ramp (P80 − P20 ≥ 0.2) and hold no flat core (`gradient` < `flatThreshold`
 // on ≤ 5 % of it), so a stroke in an intermediate color stays. Either must be as steep as a soft edge: the
 // median change of its coverage per pixel, where neither color is over ¾, ≥ 0.4 of `slope`, the usual one
-// of the image's edges (default Infinity: not known, no such test). Each pixel goes to A where its coverage
+// of the image's edges (default Infinity: not known, no such test). Where under half its pixels lie there, a
+// line may hold a color near A's or B's between two such rims: the change per pixel over 4t(1 − t), t the
+// coverage (up to 0.95 of either color), must then reach 0.6 of `slope` on three quarters of the band too.
+// Each pixel goes to A where its coverage
 // of A is ≥ ½, else to B; two passes. A thin hair bordered only by one lighter field and by darker
 // outlines (each ≤ a quarter of its border) whose outline contacts span half its extent and whose
 // darkest pixel reaches 0.9 of an outline's lightness against the field is a stroke of that outline's
@@ -540,7 +543,8 @@ export function fitRegionGradients(
   it separates (`returnSeamPixels`), and a thin band of blend colors grown along
   a soft edge dissolves into the two it runs between where it is ≥ 0.4 times as
   steep as the image's edges between two regions usually are (the median change of
-  the two colors' shares per pixel, where neither is over ¾), while a hair running
+  the two colors' shares per pixel, where neither is over ¾) and no line of a color
+  near one side's (level on a quarter of its pixels), while a hair running
   across one field from outline to outline goes to the outline whose ink it is
   (`dissolveBlendBands`).
 - Then each pixel of a soft edge, off any flat core, goes to a color that covers it
@@ -549,13 +553,15 @@ export function fitRegionGradients(
     pixels nearer to a color of the image than to any color within 2 source pixels
     of them, darker than each of those by ≥ 0.125 Oklab lightness, without a flat
     core and with ≥ 8 source pixels at most half as far from the ink as from any of
-    them. A color around them within 40 levels of the ink counts as the ink. The
+    them. A color around them within 40 levels of the ink counts as the ink, and a
+    fill's own color taken at most twice as far past itself as the image's edges
+    usually take theirs, as sharpening does, shows no ink. The
     soft pixels next to the line, up to 2 source pixels from it, leave the region
     with it where a blend of the ink and another color explains them twice as well
     as any blend of the region's own.
   - The pixels of an edge between two regions go back from a third that holds
     them: all of a thin piece without a flat core of which they are 80 % and which
-    is ≥ 0.4 times as steep as the image's edges usually are (thin: at most 15 % of
+    is as steep as a band that dissolves (thin: at most 15 % of
     its pixels have only their own region within a source pixel), its other pixels
     to the nearer in color of the two that the nearest of them lies between; or a
     cluster where the third is ≤ 2 source pixels wide, touching the side it goes

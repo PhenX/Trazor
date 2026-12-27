@@ -1,7 +1,7 @@
 import type { LabelMap } from '@trazor/core'
 import { describe, expect, it } from 'vitest'
 import { absorbMixtureLabels, dissolveBlendBands, returnSeamPixels } from '../src/index'
-import { slopeAcross } from '../src/mixture'
+import { isSteep, slopeAcross } from '../src/mixture'
 import { rasterOf } from './helpers'
 import type { Rgba } from './helpers'
 
@@ -197,6 +197,52 @@ describe('slopeAcross', () => {
     expect(slopeAt((x) => 0.74 - 0.1 * x, 0, 2)).not.toBeNull()
     expect(slopeAt((x) => 0.76 - 0.1 * x, 0, 2)).toBeNull()
     expect(slopeAt((x) => 0.24 + 0.1 * x, 0, 2)).toBeNull()
+  })
+})
+
+describe('isSteep', () => {
+  /**
+   * Whether the columns `band` of a soft edge are steep: an image 9 pixels high
+   * whose column `x` is white over black by the share `share(x)`.
+   */
+  const steep = (share: (x: number) => number, band: readonly number[], usual: number): boolean => {
+    const [w, h] = [24, 9]
+    const image = rasterOf(w, h, (x) => {
+      const v = Math.round(share(x) * 250)
+      return [v, v, v, 255]
+    })
+    const labels: LabelMap = { width: w, height: h, data: new Int32Array(w * h), count: 2 }
+    const pixels = Array.from({ length: h }, (_, y) => band.map((x) => y * w + x)).flat()
+    const colors = Uint8Array.from([250, 250, 250, 0, 0, 0])
+    return isSteep(image.data, labels, colors, pixels, () => [0, 1], usual)
+  }
+  /** A soft edge around column 12, its share changing by `slope` a pixel there. */
+  const edge =
+    (slope: number) =>
+    (x: number): number =>
+      1 / (1 + Math.exp(4 * slope * (x - 12)))
+
+  it('tells an edge by its middle, 0.4 times as steep as the usual one or more', () => {
+    expect(steep(edge(0.1), [10, 11, 12, 13, 14], 0.1 / 0.45)).toBe(true)
+    expect(steep(edge(0.1), [10, 11, 12, 13, 14], 0.1 / 0.35)).toBe(false)
+  })
+
+  it('tells one by its ends where they are most of it, 0.6 times as steep or more', () => {
+    // Shares of 0.80 to 0.94, where the slope is a fifth to two thirds of the middle one's.
+    const ends = [5, 6, 7, 8]
+    expect(steep(edge(0.1), ends, 0.1 / 0.7)).toBe(true)
+    expect(steep(edge(0.1), ends, 0.1 / 0.5)).toBe(false)
+  })
+
+  it('is false for a band that is level on a third of its width, however steep its rims', () => {
+    const line = (x: number): number => (x < 9 ? 1 : x < 12 ? 0.87 : x === 12 ? 0.5 : 0)
+    expect(steep(line, [9, 10, 11, 12], 0.25)).toBe(false)
+  })
+
+  it('is true where nothing tells, all of the band in one of the two colors', () => {
+    const faint = (x: number): number => (x < 9 ? 1 : x < 13 ? 0.97 : 0)
+    expect(steep(faint, [9, 10, 11], 0.25)).toBe(true)
+    expect(steep(edge(0.1), [10, 11, 12], Infinity)).toBe(true)
   })
 })
 

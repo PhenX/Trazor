@@ -57,6 +57,8 @@ interface Edges {
   smeared: boolean
   /** Their usual slope ({@link slopeAcross}), infinite where none shows. */
   slope: number
+  /** How far past its own color sharpening takes a fill beside them ({@link pastOwn}), 0 where it does not. */
+  overshoot: number
 }
 
 /** What the steps read: the image, its edges, its regions and their colors, and the segmenter's marker bound. */
@@ -249,6 +251,9 @@ const INK_AROUND = 2
 /** Least area of the clear pixels of a line that goes back to its ink, in source pixels. */
 const INK_MIN_AREA = 8
 
+/** How many times the usual overshoot of the image's edges a pixel may lie past its region's color and be no more than that. */
+const OVERSHOOT_TIMES = 2
+
 /** How many times nearer (squared distance) a soft pixel is to the blends of an ink than to those of its own region where it belongs to the rim of a line of that ink. */
 const RIM_TIMES = 2
 
@@ -260,8 +265,9 @@ const RIM_TIMES = 2
  * of the image darker than every color around them (`INK_DARKER`, within
  * `INK_AROUND`), the region that holds them included, and nearer to them than
  * any of those. No edge between two of the colors reaches it: a blend of two
- * colors is no darker than the darker one. A color near the ink ({@link isNear})
- * around them counts as the same ink.
+ * colors is no darker than the darker one. Sharpening takes the darker one past
+ * its color there: a pixel no farther past than that ({@link isOvershoot}) shows
+ * no ink. A color near the ink ({@link isNear}) around them counts as the same ink.
  *
  * The pixels go back in connected sets. Each needs `INK_MIN_AREA` of clear ones,
  * at most half as far from the ink as from any color around them, and no flat
@@ -285,12 +291,15 @@ function returnLines(scene: Scene): number {
   const inks = lightness.map((light) =>
     [...lightness.keys()].filter((c) => light - lightness[c] >= INK_DARKER),
   )
+  /** How far (squared) from each color its pixels are nearer to no ink: half the way to the nearest. */
+  const within2 = inks.map((cs, l) => Math.min(...cs.map((c) => gap2(paletteRgb, l, c) / 4)))
   const ink = new Int32Array(n).fill(-1)
   const clear = new Uint8Array(n)
   for (let p = 0; p < n; p++) {
     const l = data[p]
     if (l < 0) continue
     let least = off2(scene, p, l)
+    if (least <= within2[l]) continue
     let around: number[] | null = null
     for (const c of inks[l]) {
       const off = off2(scene, p, c)
@@ -298,6 +307,7 @@ function returnLines(scene: Scene): number {
       around ??= labelsWithin(labels, p, Math.round(INK_AROUND * scale))
       const others = around.filter((b) => b === l || !isNear(paletteRgb, b, c))
       if (others.some((b) => !inks[b].includes(c) || off2(scene, p, b) <= off)) continue
+      if (others.some((b) => b !== l && isOvershoot(scene, p, l, b))) continue
       ink[p] = c
       clear[p] = others.every((b) => off2(scene, p, b) >= 4 * off) ? 1 : 0
       least = off
@@ -327,6 +337,43 @@ function returnLines(scene: Scene): number {
   }
   addRims(scene, moves, ink)
   return apply(labels, moves)
+}
+
+/**
+ * How far past the color of label `own` pixel `p` lies, seen from that of `other`,
+ * as a share of the distance between the two: negative short of it.
+ */
+function pastOwn(
+  px: Uint8ClampedArray,
+  p: number,
+  paletteRgb: Uint8Array,
+  own: number,
+  other: number,
+): number {
+  let past = 0
+  for (let m = 0; m < 3; m++) {
+    const o = paletteRgb[own * 3 + m]
+    past += (px[p * 4 + m] - o) * (o - paletteRgb[other * 3 + m])
+  }
+  return past / gap2(paletteRgb, own, other)
+}
+
+/**
+ * Whether the color of pixel `p` is that of label `own` taken past it by the
+ * image's sharpening, at an edge with `other`: on the line through the two
+ * colors, cut to the bytes, at most `OVERSHOOT_TIMES` as far as the image's edges
+ * usually go.
+ */
+function isOvershoot(scene: Scene, p: number, own: number, other: number): boolean {
+  const { px, paletteRgb, overshoot } = scene
+  const past = pastOwn(px, p, paletteRgb, own, other)
+  if (past <= 0 || past > OVERSHOOT_TIMES * overshoot) return false
+  let off = 0
+  for (let m = 0; m < 3; m++) {
+    const o = paletteRgb[own * 3 + m]
+    off += (px[p * 4 + m] - clamp(o + past * (o - paletteRgb[other * 3 + m]), 0, 255)) ** 2
+  }
+  return off <= edgeReach2(scene, gap2(paletteRgb, own, other))
 }
 
 /**
@@ -448,7 +495,10 @@ function returnEdgePixels(scene: Scene): number {
     const edge = Array.from(pixels.filter((p) => side[p] >= 0))
     if (edge.length < EDGE_PIECE_SHARE * pixels.length) continue
     if (flatShare(scene, pieces, id) > BAND_FLAT_SHARE || !isThin(scene, pixels)) continue
-    if (isSteep(slopesOf(scene, edge, ways), scene.slope)) movePiece(scene, edge, ways, moves)
+    const ends = (p: number): [number, number] => [ways.a[p], ways.b[p]]
+    if (isSteep(px, labels, paletteRgb, edge, ends, scene.slope)) {
+      movePiece(scene, edge, ways, moves)
+    }
     for (const p of edge) side[p] = -1
   }
   returnClusters(scene, ways, side, rim, moves)
@@ -659,7 +709,8 @@ interface Stroke {
  *   the line's.
  *
  * Of several such inks, the one that covers most of the piece takes it. A thin
- * line in a color of its own reaches no such coverage of a neighbor's ink.
+ * line in a color of its own stays, unless that color is near enough to the ink
+ * to be read as the ink's own soft line.
  */
 function joinSoftPieces(scene: Scene): number {
   const { labels, scale } = scene
@@ -1036,12 +1087,21 @@ function settleBorders(
 const SMEARED_EDGES = 0.01
 
 /**
+ * How far past its color, as a share of the distance between the two, a fill must
+ * have room to go in every channel for its edge to tell the overshoot: black and
+ * white show none.
+ */
+const OVERSHOOT_ROOM = 0.1
+
+/**
  * What the image's plain edges are like, read in the soft pixels on the border of
  * two regions with no third within a source pixel. They are smeared where more
  * than half of those pixels lie farther than `SMEARED_EDGES` from the blends of
- * the two; their usual slope is the median one. Fills nearer than `NEAR_FILLS`
- * are left out: rounding is a good part of the distance between them. The
- * parameters are those of {@link settleSoftEdges}; `labels` stays as it is.
+ * the two; their usual slope is the median one, and so is their overshoot, each
+ * pixel's the farthest past its region's color that it and its neighbors in the
+ * region go ({@link pastOwn}). Fills nearer than `NEAR_FILLS` are left out:
+ * rounding is a good part of the distance between them. The parameters are those
+ * of {@link settleSoftEdges}; `labels` stays as it is.
  */
 export function readEdges(
   { data: px }: RasterImage,
@@ -1054,6 +1114,13 @@ export function readEdges(
   let read = 0
   let off = 0
   const slopes: number[] = []
+  const pasts: number[] = []
+  const hasRoom = (own: number, other: number): boolean =>
+    [0, 1, 2].every((m) => {
+      const o = paletteRgb[own * 3 + m]
+      const past = o + OVERSHOOT_ROOM * (o - paletteRgb[other * 3 + m])
+      return past >= 0 && past <= 255
+    })
   settleBorders(
     { labels, gradient, flatThreshold, scale },
     1,
@@ -1066,9 +1133,22 @@ export function readEdges(
       if (resid2 > SMEARED_EDGES * SMEARED_EDGES * gap2(paletteRgb, a, b)) off++
       const slope = slopeAcross(px, labels, paletteRgb, p, a, b)
       if (slope !== null) slopes.push(slope)
+      const own = labels.data[p]
+      const other = own === a ? b : a
+      if (!hasRoom(own, other)) return
+      let past = pastOwn(px, p, paletteRgb, own, other)
+      eachNeighbor(labels, p, (q) => {
+        if (labels.data[q] !== own) return
+        past = Math.max(past, pastOwn(px, q, paletteRgb, own, other))
+      })
+      pasts.push(past)
     },
   )
-  return { smeared: 2 * off > read, slope: slopes.length > 0 ? medianOf(slopes) : Infinity }
+  return {
+    smeared: 2 * off > read,
+    slope: slopes.length > 0 ? medianOf(slopes) : Infinity,
+    overshoot: pasts.length > 0 ? Math.max(0, medianOf(pasts)) : 0,
+  }
 }
 
 /**
@@ -1273,7 +1353,8 @@ function meanAround(field: Float32Array, w: number, h: number, p: number, r: num
  * segmenter's per-pixel gradient magnitude and `flatThreshold` its marker bound,
  * `scale` the working pixels per source pixel, in which every length is read,
  * `minArea` the fewest working pixels a piece is drawn with, and `edges` what the
- * image's plain edges are like. Returns the number of pixels moved. Deterministic.
+ * image's plain edges are like. Returns the number of moves, a pixel counted once
+ * for each step that moves it. Deterministic.
  */
 export function settleSoftEdges(
   image: RasterImage,

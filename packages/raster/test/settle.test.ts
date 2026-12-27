@@ -1,7 +1,7 @@
 import { mulberry32 } from '@trazor/core'
 import type { LabelMap } from '@trazor/core'
 import { describe, expect, it } from 'vitest'
-import { settleSoftEdges } from '../src/settle'
+import { readEdges, settleSoftEdges } from '../src/settle'
 import { rasterOf } from './helpers'
 import type { Rgba } from './helpers'
 
@@ -212,6 +212,24 @@ describe('settleSoftEdges — a line of ink another region holds', () => {
     // Four pixels of each are too few of either.
     const both = dash('a').map((line, y) => (y === 4 ? line.replace('aaaa', 'nnnn') : line))
     expect(held(both, { d: BROWN, soft: { n: BROWN } })).toEqual(dash('c'))
+  })
+
+  it.each([
+    ['as dark as sharpening makes an edge', 0.35, 'c'],
+    ['darker than that', 0.45, 'a'],
+    ['as dark, off the line through the two colors', [0, 0, 45], 'a'],
+  ] as const)('is no line where the edge of a fill is only sharpened: %s', (_, dark, goesTo) => {
+    const SLATE: Rgb = [60, 66, 84]
+    const SKY: Rgb = [200, 220, 236]
+    /** The slate `share` of the way from the sky past it. */
+    const past = (share: number): Rgb => mix([1 + share, SLATE], [-share, SKY])
+    const fills = [row('b', 40), row('b', 40)]
+    const below = [row('c', 40), row('c', 40), row('c', 40), row('.', 40), row('a', 40)]
+    const drawing = [...fills, `${row('1', 28)}${row('2', 12)}`, ...below]
+    const soft = { 1: past(0.2), 2: typeof dark === 'number' ? past(dark) : dark, '.': SLATE }
+    expect(
+      settle(drawing, [...fills, row('c', 40), ...below], [[0, 0, 0], SKY, SLATE], soft),
+    ).toEqual([...fills, `${row('c', 28)}${row(goesTo, 12)}`, ...below])
   })
 
   it('stays where it has a flat core, more than the few flat pixels of a crossing', () => {
@@ -507,12 +525,14 @@ describe('settleSoftEdges — the pixels of an edge between two regions', () => 
   })
 
   it('go back alone from a piece that also holds its own color', () => {
-    // A red dash on the edge, soft for its first half only.
-    const dash = (edge: string): string[] => [row('a', 20), row('a', 20), edge, row('b', 20)]
+    // A red dash on the edge, soft for seven tenths of its length.
+    const dash = (edge: string): string[] =>
+      [row('a', 20), row('a', 20), edge, row('b', 20)].map((line) => line.padEnd(28, line[0]))
     const soft = { 1: mix([0.6, INK], [0.4, PAPER]) }
-    expect(
-      settle(dash('aaaa111111ccccccaaaa'), dash('aaaaccccccccccccaaaa'), PALETTE, soft),
-    ).toEqual(dash('aaaaaaaaaaccccccaaaa'))
+    const drawing = dash(`aaaa${row('1', 14)}${row('c', 6)}aaaa`)
+    expect(settle(drawing, dash(`aaaa${row('c', 20)}aaaa`), PALETTE, soft)).toEqual(
+      dash(`aaaa${row('a', 14)}${row('c', 6)}aaaa`),
+    )
   })
 
   it('stay where they are flat, and along the border of the image', () => {
@@ -701,6 +721,15 @@ describe('settleSoftEdges — the soft end of a line', () => {
   it('stays where the ink covers too little of it for the same line', () => {
     const regions = piece(40, 10)
     expect(settle(line(40, 'NONMONMNON'), regions, PALETTE, cover)).toEqual(regions)
+  })
+
+  it('stays where more than a fifth of it is no blend of the ink', () => {
+    const greener = (n: number): string => `${row('1', n)}${row('R', 20 - n)}`
+    const soft = { ...cover, 1: [cover.R[0], cover.R[1] + 30, cover.R[2]] } as const
+    expect(settle(line(80, greener(3)), piece(80, 20), PALETTE, soft)).toEqual(
+      line(80, row('a', 20)),
+    )
+    expect(settle(line(80, greener(6)), piece(80, 20), PALETTE, soft)).toEqual(piece(80, 20))
   })
 
   it('goes there where the ink covers a little over a quarter of it', () => {
@@ -1153,5 +1182,27 @@ describe('settleSoftEdges — the border of two near fills', () => {
     const slanted = (x: number, y: number): number =>
       Math.min(1, Math.max(0, 1.2 - Math.abs(x - 20 - y / 4) / 1.5))
     expect(settleFills([60, 48], slanted, none).moved).toBe(0)
+  })
+})
+
+describe('readEdges — whether compression smeared the edges', () => {
+  /** Those of two columns of blends between ink and paper, their red and green moved `off` levels apart. */
+  const smeared = (off: number): boolean => {
+    const [w, h] = [20, 12]
+    const image = rasterOf(w, h, (x) => {
+      const paper = x < 10 ? 0 : x === 10 ? 0.3 : x === 11 ? 0.7 : 1
+      const [r, g, b] = mix([1 - paper, INK], [paper, PAPER])
+      return x === 10 || x === 11 ? [r + off, g - off, b, 255] : [r, g, b, 255]
+    })
+    const data = Int32Array.from({ length: w * h }, (_, p) => (p % w <= 10 ? 0 : 1))
+    const gradient = Float32Array.from(data, (_, p) => (p % w >= 9 && p % w <= 12 ? 1 : 0))
+    const colors = Uint8Array.from([INK, PAPER].flat())
+    return readEdges(image, { width: w, height: h, data, count: 2 }, colors, gradient, 0.02).smeared
+  }
+
+  it('tells by the pixels over a hundredth of the contrast off the blends', () => {
+    // The two colors lie 378 levels apart.
+    expect(smeared(2)).toBe(false)
+    expect(smeared(5)).toBe(true)
   })
 })

@@ -442,20 +442,42 @@ const BAND_STEEPNESS = 0.4
 /** Share of either color past which a pixel lies too far from the middle of their edge to tell its slope. */
 const EDGE_MIDDLE = 0.75
 
+/** Share of either color past which it lies too far to tell what the slope is at the middle. */
+const EDGE_END = 0.95
+
+/**
+ * Least slope of the levelest quarter of a band that lies mostly past
+ * `EDGE_MIDDLE`, each pixel's read for the middle, as a share of the usual one:
+ * a line in a color near that of one side holds it over part of its width.
+ */
+const LEVEL_STEEPNESS = 0.6
+
 /**
  * How much the share of `a` in the blends of labels `a` and `b` changes per pixel
  * at `p`, or null away from the middle of their edge (`EDGE_MIDDLE`).
  */
 export function slopeAcross(
   px: Uint8ClampedArray,
-  { width: w, height: h }: LabelMap,
+  labels: LabelMap,
   paletteRgb: Uint8Array,
   p: number,
   a: number,
   b: number,
 ): number | null {
+  const { t } = blendOf(px, p, paletteRgb, a, b)
+  return Math.max(t, 1 - t) > EDGE_MIDDLE ? null : changeAt(px, labels, paletteRgb, p, a, b)
+}
+
+/** The slope at `p` ({@link slopeAcross}), wherever it lies. */
+function changeAt(
+  px: Uint8ClampedArray,
+  { width: w, height: h }: LabelMap,
+  paletteRgb: Uint8Array,
+  p: number,
+  a: number,
+  b: number,
+): number {
   const share = (q: number): number => blendOf(px, q, paletteRgb, a, b).t
-  if (Math.max(share(p), 1 - share(p)) > EDGE_MIDDLE) return null
   const x = p % w
   /** The change along one axis, between the pixels on either side that the image holds. */
   const along = (step: number, before: boolean, after: boolean): number => {
@@ -471,12 +493,42 @@ export const medianOf = (values: readonly number[]): number =>
   values.toSorted((a, b) => a - b)[values.length >> 1]
 
 /**
- * Whether a band whose pixels have `slopes` ({@link slopeAcross}) is as steep as a
- * soft edge (`BAND_STEEPNESS`), `usual` being the usual slope of the image's plain
- * edges, infinite where none shows. Where either is unknown it is.
+ * Whether a band of blend colors is as steep as a soft edge, `usual` being the
+ * usual slope of the image's plain edges, infinite where none shows. Each of
+ * `pixels` is read between the two labels `sides` gives for it.
+ *
+ * The usual slope of the pixels in the middle of the edge ({@link slopeAcross})
+ * reaches `BAND_STEEPNESS`. Where they are fewer than half, the band holds a color
+ * near that of one side, and its rims alone lie in the middle: its other pixels
+ * tell too (`LEVEL_STEEPNESS`). On an edge the slope falls with the share `t` of a
+ * color as `4t(1 − t)`, the slope of a logistic curve, so each one's is divided
+ * by that; past `EDGE_END` it says nothing. Where the slope is unknown it is
+ * steep.
  */
-export const isSteep = (slopes: readonly number[], usual: number): boolean =>
-  slopes.length === 0 || usual === Infinity || medianOf(slopes) >= BAND_STEEPNESS * usual
+export function isSteep(
+  px: Uint8ClampedArray,
+  labels: LabelMap,
+  paletteRgb: Uint8Array,
+  pixels: readonly number[] | Int32Array,
+  sides: (p: number) => readonly [number, number],
+  usual: number,
+): boolean {
+  if (usual === Infinity) return true
+  const middle: number[] = []
+  const all: number[] = []
+  for (const p of pixels) {
+    const [a, b] = sides(p)
+    const { t } = blendOf(px, p, paletteRgb, a, b)
+    const most = Math.max(t, 1 - t)
+    if (most > EDGE_END) continue
+    const slope = changeAt(px, labels, paletteRgb, p, a, b)
+    all.push(slope / (4 * t * (1 - t)))
+    if (most <= EDGE_MIDDLE) middle.push(slope)
+  }
+  if (middle.length > 0 && medianOf(middle) < BAND_STEEPNESS * usual) return false
+  if (2 * middle.length >= pixels.length || all.length === 0) return true
+  return all.toSorted((s, r) => s - r)[all.length >> 2] >= LEVEL_STEEPNESS * usual
+}
 
 /**
  * Least coverage of an outline's ink, read in lightness against the field, that
@@ -719,12 +771,8 @@ function dissolveBandsOnce(
       const spread = sorted[Math.floor(0.8 * (len - 1))] - sorted[Math.floor(0.2 * (len - 1))]
       if (spread < BAND_RAMP_SPREAD) continue
     }
-    const slopes: number[] = []
-    for (let j = 0; j < len; j++) {
-      const across = slopeAcross(px, labels, paletteRgb, members[j], a, b)
-      if (across !== null) slopes.push(across)
-    }
-    if (!isSteep(slopes, slope)) continue
+    const between = [a, b] as const
+    if (!isSteep(px, labels, paletteRgb, members.subarray(0, len), () => between, slope)) continue
     for (let j = 0; j < len; j++) target[members[j]] = ts[j] >= 0.5 ? a : b
   }
   for (let i = 0; i < n; i++) {

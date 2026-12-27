@@ -1398,6 +1398,96 @@ function coverageImage(
 /** The engine's region-growing options. */
 const ENGINE = { mergeSizeBias: 0.8, minRegionArea: 4, maxRegions: 24 }
 
+/** The ring of `width` px around a disc of radius `r` on a ground, each its own color. */
+interface Ringed {
+  disc: readonly number[]
+  ring: readonly number[]
+  ground: readonly number[]
+  r: number
+  width: number
+}
+
+/** {@link Ringed}, centered a little off the pixel grid, `size` px across. */
+function ringed(size: number, { disc, ring, ground, r, width }: Ringed) {
+  const middle = size / 2 + 0.4
+  return rendered(size, size, (x, y) => {
+    const d = Math.hypot(x - middle, y - middle)
+    return d <= r ? disc : d <= r + width ? ring : ground
+  })
+}
+
+/** The share of the ring's pixels, in the middle of its width, whose region holds neither the disc's center nor a corner. */
+function ringKept(seg: ReturnType<typeof segmentRegions>, { r, width }: Ringed): number {
+  const { width: size, data } = seg.labels
+  const middle = size / 2 + 0.4
+  const inner = data[Math.floor(middle) * (size + 1)]
+  const steps = 360
+  let kept = 0
+  for (let k = 0; k < steps; k++) {
+    const angle = (2 * Math.PI * k) / steps
+    const x = Math.floor(middle + (r + width / 2) * Math.cos(angle))
+    const y = Math.floor(middle + (r + width / 2) * Math.sin(angle))
+    if (data[y * size + x] !== inner && data[y * size + x] !== data[0]) kept++
+  }
+  return kept / steps
+}
+
+describe('segmentRegions — a thin outline near the color of one of its sides', () => {
+  const KEEP = { ...ENGINE, minRegionArea: 10, keepVisibleColors: true }
+  const WHITE_GROUND = [255, 255, 255]
+
+  it.each([2.4, 2.5, 2.6])('is no soft edge: pale gray on white, %f px wide', (width) => {
+    const drawing = { disc: [0, 0, 0], ring: [225, 225, 225], ground: WHITE_GROUND, r: 33, width }
+    expect(ringKept(segmentRegions(ringed(96, drawing), KEEP), drawing)).toBeGreaterThan(0.95)
+  })
+})
+
+describe('segmentRegions — a sharpened image', () => {
+  it.each([
+    ['navy', [30, 30, 45]],
+    ['slate', [35, 40, 55]],
+    ['maroon', [50, 30, 30]],
+    ['bottle green', [25, 45, 35]],
+  ])('draws no outline where sharpening darkens the edge of a fill (%s)', (_, disc) => {
+    const drawing = { disc, ring: disc, ground: [255, 255, 255], r: 24, width: 0 }
+    const image = ringed(80, drawing)
+    // A black square: the ink the darkened pixels are nearest to.
+    paint(image, 2, 2, 14, 14, [0, 0, 0])
+    const { width: w, data } = image
+    const soft = data.slice()
+    for (let y = 1; y < w - 1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        const p = (y * w + x) * 4
+        for (const k of [0, 1, 2]) {
+          let mean = 0
+          for (const [dy, dx, weight] of [
+            [0, 0, 4],
+            [0, 1, 2],
+            [0, -1, 2],
+            [1, 0, 2],
+            [-1, 0, 2],
+            [1, 1, 1],
+            [1, -1, 1],
+            [-1, 1, 1],
+            [-1, -1, 1],
+          ]) {
+            mean += (weight * soft[p + (dy * w + dx) * 4 + k]) / 16
+          }
+          data[p + k] = clamp(Math.round(soft[p + k] + 1.2 * (soft[p + k] - mean)), 0, 255)
+        }
+      }
+    }
+    const seg = segmentRegions(image, { ...ENGINE, minRegionArea: 10, keepVisibleColors: true })
+    // The pixels as dark as the square, away from it.
+    let dark = 0
+    seg.labels.data.forEach((l, p) => {
+      const inSquare = p % w < 16 && p < 16 * w
+      if (!inSquare && seg.paletteRgb[l * 3] + seg.paletteRgb[l * 3 + 1] < 45) dark++
+    })
+    expect(dark).toBe(0)
+  })
+})
+
 describe('segmentRegions — thin features take their unmixed ink', () => {
   it('paints a thin anti-aliased ring its ink, not the mean of its rim', () => {
     // A black ring two pixels wide on white: no pixel of it is flat, so its mean
