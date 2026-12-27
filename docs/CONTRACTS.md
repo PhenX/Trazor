@@ -292,8 +292,9 @@ export function returnSeamPixels(
 // A thin band of blend colors (a region grown along a soft edge) handed back to the two regions it runs
 // between: a 4-connected region component of mean width ≤ 6 px whose two chief neighbors A and B hold 70 %
 // of its border (the lesser a quarter of that), whose mean color lies inside the A–B sRGB blend segment
-// (within 20 levels) and whose pixels are blends too (70 % within a fifth of the A–B distance — a
-// compressed edge smears its chroma). A hair (nowhere 3 px thick) goes on that; a thicker band must also
+// (within 20 levels, or 14 % of the A–B distance) and whose pixels are blends too, the ends of the ramp
+// included (70 % within 12 levels, or a fifth of the A–B distance — a compressed edge smears its chroma
+// by as much as the contrast across it). A hair (nowhere 3 px thick) goes on that; a thicker band must also
 // spread its coverage like a ramp (P80 − P20 ≥ 0.2) and hold no flat core (`gradient` < `flatThreshold`
 // on ≤ 5 % of it), so a stroke in an intermediate color stays. Each pixel goes to A where its coverage
 // of A is ≥ ½, else to B; two passes. A thin hair bordered only by one lighter field and by darker
@@ -301,9 +302,9 @@ export function returnSeamPixels(
 // darkest pixel reaches 0.9 of an outline's lightness against the field is a stroke of that outline's
 // ink: its pixels go to the outline it meets most among those it reaches (a pixel along another
 // outline to that outline or the field by its coverage), unless its label also paints a component
-// that is no such stroke. Mutates `labels`; returns the pixels moved. segmentRegions runs it last,
-// with its own gradient and flat threshold. `scale` (default 1): working pixels per source pixel — the
-// width and the hair test are read in source pixels.
+// that is no such stroke. Mutates `labels`; returns the pixels moved. segmentRegions runs it after
+// returnSeamPixels, with its own gradient and flat threshold. `scale` (default 1): working pixels per
+// source pixel — the width and the hair test are read in source pixels.
 export function dissolveBlendBands(
   image: RasterImage,
   labels: LabelMap,
@@ -478,10 +479,11 @@ export function fitRegionGradients(
   error (the RMS spread of the most covered quarter's own residuals over √n) where
   the median pixel's coverage by the ink is under ½, the region mostly its field's
   rim — and it stands ≥ 0.25 Oklab from each side it runs along (0.125 within one
-  field); otherwise its mean over every pixel. A thin region whose pixels are
-  blends of two sides of different colors, centered inside the chord between them
-  and spread across it, is a marker seeded inside a ramp: its pixels are flooded
-  again from the regions around it.
+  field, or for an ink the image fills an area with: a region whose core speaks for
+  it, ≥ 64 source pixels, within 0.06 Oklab); otherwise its mean over every pixel. A
+  thin region whose pixels are blends of two sides of different colors, centered
+  inside the chord between them and spread across it, is a marker seeded inside a
+  ramp: its pixels are flooded again from the regions around it.
 - A region-adjacency-graph merge folds adjacent pairs under `mergeThreshold` and
   regions under `minRegionArea` (closest first) — a pair judged on its means over
   every pixel, rims included, except that an unmixed ink stands for its region
@@ -513,10 +515,11 @@ export function fitRegionGradients(
   (within 0.05 sRGB of its color) no mixture of the regions around them explains
   (≥ max(8, 8/16384 of the image) source pixels with a residual over 0.025 sRGB to the
   nearest two- or three-color mixture of the 4 most frequent regions within two pixels,
-  and not their resampling overshoot) stays apart from a neighbor whose color is
-  ≥ 1.5 ΔE00 from the mean of those voting pixels (`represent.ts`; Aksoy et al. 2017)
-  — or, when its votes reach only half its own pixels (a claw on a large image), from
-  a neighbor ≥ 10 ΔE00 from that mean —
+  those within 0.05 sRGB of its own color left out, and not their resampling
+  overshoot) stays apart from a neighbor whose color is ≥ 1.5 ΔE00 from the mean of
+  those voting pixels (`represent.ts`; Aksoy et al. 2017) — or, when its votes reach
+  only half its own pixels (a claw on a large image), from a neighbor ≥ 10 ΔE00 from
+  that mean —
   and, where no flat core speaks for it, joins a non-adjacent region of that same
   ink. A pupil or a star a few pixels across keeps its color. A union hands the
   votes of the region it drops to the one it keeps when that one has none, or
@@ -534,12 +537,54 @@ export function fitRegionGradients(
   it separates (`returnSeamPixels`), and a thin band of blend colors grown along
   a soft edge dissolves into the two it runs between, while a hair running
   across one field from outline to outline goes to the outline whose ink it is
-  (`dissolveBlendBands`); a region those passes empty is dropped and the labels
-  renumbered in order, so they stay compact. Last, a region more than half of
-  whose flat pixels carry one color, 64 source pixels of it or more, is painted
-  that color where it is under 1.5 ΔE00 from its own (`paintLeadColors`; Boyer &
-  Moore 1981): a mean takes in the slight shades of a fill. Regions painted one
-  color end up one label.
+  (`dissolveBlendBands`).
+- Then each pixel of a soft edge, off any flat core, goes to a color that covers it
+  (`settle.ts`), in six steps:
+  - A line goes back to its ink from the regions that hold it: a connected set of
+    pixels nearer to a color of the image than to any color within 2 source pixels
+    of them, darker than each of those by ≥ 0.125 Oklab lightness, without a flat
+    core and with ≥ 8 source pixels at most half as far from the ink as from any of
+    them. A color around them within 40 levels of the ink counts as the ink. The
+    soft pixels next to the line, up to 2 source pixels from it, leave the region
+    with it where a blend of the ink and another color explains them twice as well
+    as any blend of the region's own.
+  - The pixels of an edge between two regions go back from a third that holds
+    them: all of a thin piece without a flat core of which they are 80 % (thin: at
+    most 15 % of its pixels have only their own region within a source pixel); or a
+    cluster where the third is ≤ 2 source pixels wide, touching the side it goes
+    to, from which the third goes on in one place at most — or in several, along
+    ≥ 24 source pixels of an edge at least 0.8 times as steep there (the median
+    change of the two colors' shares per pixel, where neither is over ¾) as the
+    image's edges between two regions usually are. A pixel of the cluster is the
+    third's own rim, and stays, unless a blend of the two explains it twice as well
+    as one of the third and either; a third in a blend of the two, clear of both,
+    has no such rim.
+  - A piece without a flat core (mean width ≤ 6 source pixels) that goes on from a
+    region without running beside it, 80 % of its pixels blends of that region's ink
+    and the fields beside them and their mean too, goes back to it: as far as the
+    ink covers half of it where it thins out along one strand and the ink covers ¼
+    of it on average, whole where it is thin as above, the ink covers ¾ of it all
+    along and is a line there (mean width ≤ 12 source pixels, three times the
+    piece's area).
+  - A pixel with three regions within a source pixel of it goes to the one that
+    covers most of it, read as the nearest blend of three colors (within 40 levels).
+  - A pixel on the border of two goes to the other where that covers more than half
+    of it, up to 2 source pixels deep.
+  - The border of two fills ≤ 40 levels apart runs where the mean color within 3
+    source pixels crosses halfway between them, moving only pixels whose color the
+    noise of the fills' flat pixels can have taken that far: a drawing without
+    noise keeps its borders, and a thin line near the color of a fill.
+
+  A pixel is a blend of two colors within 12 levels of the segment between them,
+  or within a fifth of their distance where compression smeared the image's edges:
+  where more than half of the soft pixels between two regions ≥ 40 levels apart lie
+  off their blends by over 1 % of that distance.
+
+- A region those steps empty is dropped and the labels renumbered in order, so they
+  stay compact. Last, a region more than half of whose flat pixels carry one color,
+  64 source pixels of it or more, is painted that color where it is under 1.5 ΔE00
+  from its own (`paintLeadColors`; Boyer & Moore 1981): a mean takes in the slight
+  shades of a fill. Regions painted one color end up one label.
 - On an image enlarged `scale` times (supersampling), every size and width is
   read in source pixels — a flat core's minimum, the size-aware merge bound,
   the rescue's reach and rim allowance, a seam run, a blend band — so an

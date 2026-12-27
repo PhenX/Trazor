@@ -1412,6 +1412,84 @@ describe('segmentRegions — thin features take their unmixed ink', () => {
   })
 })
 
+describe('segmentRegions — a soft pixel goes to a color that covers it', () => {
+  it.each([1, 2])('paints the thin outline of a dark pad its ink (%i×)', (scale) => {
+    // Beside the pad, a disc of the ink: the outline has no flat core to show it.
+    // A dot of the ink in the middle of the pad, not four pixels, is no line of it.
+    const FIELD = [71, 121, 170]
+    const PAD = [39, 42, 82]
+    const OUTLINE = [4, 6, 14]
+    const inkAt = (x: number, y: number): readonly number[] => {
+      const r = Math.hypot(x - 14, y - 15.2)
+      if (r <= 6.6) return r <= 1.1 ? OUTLINE : PAD
+      return r <= 8 || Math.hypot(x - 37, y - 28) <= 6 ? OUTLINE : FIELD
+    }
+    const [w, h] = [48, 40]
+    const seg = segmentRegions(upscaleImage(rendered(w, h, inkAt, 8), scale), {
+      ...ENGINE,
+      minRegionArea: 4 * scale * scale,
+      keepVisibleColors: true,
+      scale,
+    })
+    const colorOf = (l: number): number[] => Array.from(seg.paletteRgb.subarray(l * 3, l * 3 + 3))
+    /** The color the middle of the outline is painted, eight times around the pad. */
+    const around = Array.from({ length: 8 }, (_, i) => {
+      const at = [14 + 7.3 * Math.cos((i * Math.PI) / 4), 15.2 + 7.3 * Math.sin((i * Math.PI) / 4)]
+      const [x, y] = at.map((v) => Math.floor(v * scale))
+      return colorOf(seg.labels.data[y * w * scale + x])
+    })
+    expect(around).toEqual(around.map(() => OUTLINE))
+    const middle = seg.labels.data[Math.floor(15.2 * scale) * w * scale + 14 * scale]
+    expect(colorOf(middle)).toEqual(PAD)
+  })
+
+  it('paints no pixel a color that covers less than a fifth of it where outlines meet', () => {
+    // On a green ground, two outlined discs and a third without an outline over
+    // both: their outlines end on it, and run into one another beside it.
+    const OUTLINE = [16, 18, 24]
+    const GROUND = [108, 213, 148]
+    const LIGHT = [137, 223, 161]
+    const inks = [OUTLINE, GROUND, LIGHT]
+    const discs = [
+      { x: 9, y: 32.3, r: 11.1, fill: 1, outline: 2.3 },
+      { x: 28.9, y: 30.5, r: 19.8, fill: 2, outline: 1.4 },
+      { x: 3.4, y: 25, r: 7.3, fill: 2, outline: 0 },
+    ]
+    const inkAt = (x: number, y: number): number => {
+      let ink = 1
+      for (const d of discs) {
+        const r = Math.hypot(x - d.x, y - d.y)
+        if (r <= d.r - d.outline) ink = d.fill
+        else if (r <= d.r) ink = 0
+      }
+      return ink
+    }
+    const [w, h] = [64, 48]
+    const seg = segmentRegions(
+      rendered(w, h, (x, y) => inks[inkAt(x, y)], 8),
+      ENGINE,
+    )
+    /** The ink nearest to the color pixel (`x`, `y`) is painted. */
+    const inkOf = (x: number, y: number): number => {
+      const l = seg.labels.data[y * w + x]
+      const far = inks.map((c) => Math.hypot(...c.map((v, k) => v - seg.paletteRgb[l * 3 + k])))
+      return far.indexOf(Math.min(...far))
+    }
+    const wrong: string[] = []
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const ink = inkOf(x, y)
+        let covered = 0
+        for (let i = 0; i < 64; i++) {
+          if (inkAt(x + ((i % 8) + 0.5) / 8, y + (Math.floor(i / 8) + 0.5) / 8) === ink) covered++
+        }
+        if (covered < 64 / 5) wrong.push(`${x},${y}`)
+      }
+    }
+    expect(wrong).toEqual([])
+  })
+})
+
 describe('segmentRegions — near-duplicate consolidation', () => {
   it('folds separate fills no eye tells apart into one color, however dark', () => {
     // A black field and, past a white bar, a dithered one (#010101 and #020202

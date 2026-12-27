@@ -32,7 +32,7 @@ const INTERIOR_MAX = 0.5
 const NEIGHBOR_COVERAGE = 0.7
 
 /** Max squared sRGB residual (byte distance²) of a pixel from the A–B segment to count it explained as a blend. */
-const RESID_MAX2 = 12 * 12
+export const RESID_MAX2 = 12 * 12
 
 /**
  * A pixel counts as a genuine interior blend only when its coverage weight sits
@@ -58,7 +58,7 @@ const MIN_CANDIDATE_PIXELS = 8
  * derivation as `@trazor/trace`'s `coverageOf`, here also returning the residual
  * the blend test needs. `t < 0` (colors coincide) reports no edge.
  */
-function project(
+export function project(
   pr: number,
   pg: number,
   pb: number,
@@ -84,6 +84,47 @@ function project(
   const eg = pg - qg
   const eb = pb - qb
   return { t, resid2: er * er + eg * eg + eb * eb }
+}
+
+/** Pixel `p` of `px` read as a blend of labels `a` and `b` ({@link project} on their colors). */
+export function blendOf(
+  px: Uint8ClampedArray,
+  p: number,
+  paletteRgb: Uint8Array,
+  a: number,
+  b: number,
+): { t: number; resid2: number } {
+  return project(
+    px[p * 4],
+    px[p * 4 + 1],
+    px[p * 4 + 2],
+    paletteRgb[a * 3],
+    paletteRgb[a * 3 + 1],
+    paletteRgb[a * 3 + 2],
+    paletteRgb[b * 3],
+    paletteRgb[b * 3 + 1],
+    paletteRgb[b * 3 + 2],
+  )
+}
+
+/** Label `c`'s own color read as a blend of labels `a` and `b`. */
+export function paletteBlend(
+  paletteRgb: Uint8Array,
+  c: number,
+  a: number,
+  b: number,
+): { t: number; resid2: number } {
+  return project(
+    paletteRgb[c * 3],
+    paletteRgb[c * 3 + 1],
+    paletteRgb[c * 3 + 2],
+    paletteRgb[a * 3],
+    paletteRgb[a * 3 + 1],
+    paletteRgb[a * 3 + 2],
+    paletteRgb[b * 3],
+    paletteRgb[b * 3 + 1],
+    paletteRgb[b * 3 + 2],
+  )
 }
 
 /**
@@ -188,20 +229,7 @@ export function absorbMixtureLabels(
   for (let i = 0; i < n; i++) {
     const l = data[i]
     if (l < 0 || l >= k || domA[l] < 0) continue
-    const a = domA[l]
-    const b = domB[l]
-    const p = i * 4
-    const { t, resid2 } = project(
-      px[p],
-      px[p + 1],
-      px[p + 2],
-      paletteRgb[a * 3],
-      paletteRgb[a * 3 + 1],
-      paletteRgb[a * 3 + 2],
-      paletteRgb[b * 3],
-      paletteRgb[b * 3 + 1],
-      paletteRgb[b * 3 + 2],
-    )
+    const { t, resid2 } = blendOf(px, i, paletteRgb, domA[l], domB[l])
     if (t < 0) continue
     if (resid2 <= RESID_MAX2 && t >= T_INTERIOR && t <= 1 - T_INTERIOR) explained[l]++
   }
@@ -221,21 +249,8 @@ export function absorbMixtureLabels(
   for (let i = 0; i < n; i++) {
     const l = data[i]
     if (l < 0 || l >= k || dissolve[l] === 0) continue
-    const a = domA[l]
-    const b = domB[l]
-    const p = i * 4
-    const { t } = project(
-      px[p],
-      px[p + 1],
-      px[p + 2],
-      paletteRgb[a * 3],
-      paletteRgb[a * 3 + 1],
-      paletteRgb[a * 3 + 2],
-      paletteRgb[b * 3],
-      paletteRgb[b * 3 + 1],
-      paletteRgb[b * 3 + 2],
-    )
-    data[i] = t >= 0.5 ? a : b
+    const { t } = blendOf(px, i, paletteRgb, domA[l], domB[l])
+    data[i] = t >= 0.5 ? domA[l] : domB[l]
   }
   return labels
 }
@@ -288,19 +303,9 @@ export function returnSeamPixels(
   const target = new Int32Array(n).fill(-1)
   const weight = new Float64Array(maxRun)
   /** Pixel `i`'s weight of `a` against `b` when it is a seam blend far from `c`, else −1. */
-  const blendOf = (i: number, a: number, b: number, c: number): number => {
+  const seamBlend = (i: number, a: number, b: number, c: number): number => {
     const p = i * 4
-    const { t, resid2 } = project(
-      px[p],
-      px[p + 1],
-      px[p + 2],
-      paletteRgb[a * 3],
-      paletteRgb[a * 3 + 1],
-      paletteRgb[a * 3 + 2],
-      paletteRgb[b * 3],
-      paletteRgb[b * 3 + 1],
-      paletteRgb[b * 3 + 2],
-    )
+    const { t, resid2 } = blendOf(px, i, paletteRgb, a, b)
     if (t < T_INTERIOR || t > 1 - T_INTERIOR || resid2 > RESID_MAX2) return -1
     const dr = px[p] - paletteRgb[c * 3]
     const dg = px[p + 1] - paletteRgb[c * 3 + 1]
@@ -309,17 +314,7 @@ export function returnSeamPixels(
   }
   /** Whether label `c`'s own color is a third color, off the A–B blend segment. */
   const third = (a: number, b: number, c: number): boolean =>
-    project(
-      paletteRgb[c * 3],
-      paletteRgb[c * 3 + 1],
-      paletteRgb[c * 3 + 2],
-      paletteRgb[a * 3],
-      paletteRgb[a * 3 + 1],
-      paletteRgb[a * 3 + 2],
-      paletteRgb[b * 3],
-      paletteRgb[b * 3 + 1],
-      paletteRgb[b * 3 + 2],
-    ).resid2 >= SEAM_FAR2
+    paletteBlend(paletteRgb, c, a, b).resid2 >= SEAM_FAR2
   // Rows (step 1), then columns (step w): a run starts right after its A pixel.
   for (const [step, span, lanes] of [
     [1, w, h],
@@ -340,7 +335,7 @@ export function returnSeamPixels(
           if (b < 0 || b === a || !third(a, b, c)) break
           let seam = true
           for (let j = 0; j < len && seam; j++) {
-            weight[j] = blendOf(i + j * step, a, b, c)
+            weight[j] = seamBlend(i + j * step, a, b, c)
             seam = weight[j] >= 0
           }
           if (!seam) break
@@ -368,7 +363,7 @@ export function returnSeamPixels(
 }
 
 /** Mean width (px) — twice the area over the perimeter — up to which a region can be a blend band. */
-const BAND_MAX_WIDTH = 6
+export const BAND_MAX_WIDTH = 6
 
 /**
  * Least share of a band's border the two regions it runs between must hold
@@ -390,14 +385,37 @@ const BAND_RESID_SHARE = 0.2
 
 /**
  * Squared sRGB distance (byte²) of the band's mean color from the A–B blend
- * segment up to which the band is a blend of the two. A stroke drawn in a color
- * of its own (a neutral gray strap between a blue and a black) sits off the
- * segment by more, on every pixel alike.
+ * segment up to which the band is a blend of the two, or `BAND_MEAN_SHARE` of
+ * the segment's length where that is more: the smeared chroma of a compressed
+ * edge grows with the contrast across it. A stroke drawn in a color of its own
+ * (a neutral gray strap between a blue and a black) sits off the segment by
+ * more, on every pixel alike.
  */
 const BAND_MEAN_RESID2 = 20 * 20
+const BAND_MEAN_SHARE = 0.14
 
-/** Share of a band's pixels that must lie on the A–B blend segment (within `BAND_RESID_SHARE`). */
+/** The two as one bound, `apart2` being the squared length of the segment. */
+export const meanReach2Of = (apart2: number): number =>
+  Math.max(BAND_MEAN_RESID2, BAND_MEAN_SHARE * BAND_MEAN_SHARE * apart2)
+
+/** Share of a band's pixels that must lie on the A–B blend segment, its ends included (within {@link reach2Of}). */
 const BAND_EXPLAINED = 0.7
+
+/**
+ * Squared sRGB distance (byte²) from the blends of two colors within which a
+ * pixel of a compressed edge between them is one: `BAND_RESID_SHARE` of the
+ * distance between the two (`apart2`, squared), at least `RESID_MAX2`.
+ */
+export const reach2Of = (apart2: number): number =>
+  Math.max(RESID_MAX2, BAND_RESID_SHARE * BAND_RESID_SHARE * apart2)
+
+/** Squared sRGB distance (byte²) between the colors of labels `a` and `b`. */
+export function gap2(paletteRgb: Uint8Array, a: number, b: number): number {
+  const dr = paletteRgb[a * 3] - paletteRgb[b * 3]
+  const dg = paletteRgb[a * 3 + 1] - paletteRgb[b * 3 + 1]
+  const db = paletteRgb[a * 3 + 2] - paletteRgb[b * 3 + 2]
+  return dr * dr + dg * dg + db * db
+}
 
 /**
  * Least spread of a band's coverage (its 80th less its 20th percentile) for a
@@ -412,7 +430,7 @@ const BAND_RAMP_SPREAD = 0.2
  * hair may hold: a flat core is a stroke painted in that color, while a blend
  * band has none, or the odd pixel of it where compression flattened the ramp.
  */
-const BAND_FLAT_SHARE = 0.05
+export const BAND_FLAT_SHARE = 0.05
 
 /**
  * Least coverage of an outline's ink, read in lightness against the field, that
@@ -627,23 +645,18 @@ function dissolveBandsOnce(
       sumB += px[o + 2]
     }
     const mean = project(sumR / len, sumG / len, sumB / len, ar, ag, ab, br, bg, bb)
-    if (mean.t < T_INTERIOR || mean.t > 1 - T_INTERIOR || mean.resid2 > BAND_MEAN_RESID2) continue
-    const dr = ar - br
-    const dg = ag - bg
-    const db = ab - bb
-    const bar2 = Math.max(
-      RESID_MAX2,
-      BAND_RESID_SHARE * BAND_RESID_SHARE * (dr * dr + dg * dg + db * db),
-    )
+    const apart2 = gap2(paletteRgb, a, b)
+    if (mean.t < T_INTERIOR || mean.t > 1 - T_INTERIOR) continue
+    if (mean.resid2 > meanReach2Of(apart2)) continue
+    const reach2 = reach2Of(apart2)
     let explained = 0
     let flat = 0
     let hair = true
     for (let j = 0; j < len; j++) {
       const p = members[j]
-      const o = p * 4
-      const { t, resid2 } = project(px[o], px[o + 1], px[o + 2], ar, ag, ab, br, bg, bb)
+      const { t, resid2 } = blendOf(px, p, paletteRgb, a, b)
       ts[j] = t
-      if (resid2 <= bar2 && t >= T_INTERIOR && t <= 1 - T_INTERIOR) explained++
+      if (resid2 <= reach2) explained++
       if (gradient[p] < flatThreshold) flat++
       if (hair && isBlock(p, c)) hair = false
     }

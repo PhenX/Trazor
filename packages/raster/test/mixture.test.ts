@@ -159,10 +159,10 @@ describe('dissolveBlendBands', () => {
   const palette = Uint8Array.from([224, 87, 41, 91, 126, 172, 157, 106, 106])
   const FLAT = 0.02
   /** The blend `t` of orange over blue, its green channel moved by `shift`. */
-  const mix = (t: number, shift = 0): Rgba => [
-    Math.round(ORANGE[0] * t + BLUE[0] * (1 - t)),
-    Math.round(ORANGE[1] * t + BLUE[1] * (1 - t)) + shift,
-    Math.round(ORANGE[2] * t + BLUE[2] * (1 - t)),
+  const mix = (t: number, shift = 0, left = ORANGE, right = BLUE): Rgba => [
+    Math.round(left[0] * t + right[0] * (1 - t)),
+    Math.round(left[1] * t + right[1] * (1 - t)) + shift,
+    Math.round(left[2] * t + right[2] * (1 - t)),
     255,
   ]
   /**
@@ -173,9 +173,11 @@ describe('dissolveBlendBands', () => {
   function scene(
     band: Map<number, Rgba>,
     flat: readonly number[] = [],
+    left = ORANGE,
+    right = BLUE,
   ): { image: ReturnType<typeof rasterOf>; labels: LabelMap; gradient: Float32Array } {
     const first = Math.min(...band.keys())
-    const image = rasterOf(W, H, (x) => band.get(x) ?? (x < first ? ORANGE : BLUE))
+    const image = rasterOf(W, H, (x) => band.get(x) ?? (x < first ? left : right))
     const data = new Int32Array(W * H)
     const gradient = new Float32Array(W * H).fill(1)
     for (let y = 0; y < H; y++) {
@@ -224,6 +226,68 @@ describe('dissolveBlendBands', () => {
     expect(dissolveBlendBands(image, labels, palette, gradient, FLAT)).toBe(2 * H)
     expect(columnLabels(labels, 19)).toEqual(new Set([0]))
     expect(columnLabels(labels, 20)).toEqual(new Set([1]))
+  })
+
+  it('reads the ends of the ramp as part of the band', () => {
+    // Two of the four columns are next to all orange and next to all blue.
+    const { image, labels, gradient } = scene(
+      new Map([
+        [18, mix(0.95)],
+        [19, mix(0.6)],
+        [20, mix(0.35)],
+        [21, mix(0.04)],
+      ]),
+    )
+    expect(dissolveBlendBands(image, labels, palette, gradient, FLAT)).toBe(4 * H)
+    expect(columnLabels(labels, 19)).toEqual(new Set([0]))
+    expect(columnLabels(labels, 20)).toEqual(new Set([1]))
+  })
+
+  it('allows the mean of a band as far off the blends as the contrast across it does', () => {
+    // The two fills lie 191 levels apart: a ramp tinted 24 levels all along is
+    // their edge, one tinted 30 a color of its own.
+    const tinted = (shift: number): ReturnType<typeof scene> =>
+      scene(
+        new Map([
+          [18, mix(0.8, shift)],
+          [19, mix(0.55, shift)],
+          [20, mix(0.3, shift)],
+        ]),
+      )
+    const edge = tinted(24)
+    expect(dissolveBlendBands(edge.image, edge.labels, palette, edge.gradient, FLAT)).toBe(3 * H)
+    const line = tinted(30)
+    expect(dissolveBlendBands(line.image, line.labels, palette, line.gradient, FLAT)).toBe(0)
+  })
+
+  it('allows a few levels off the blends however near the two fills are', () => {
+    // Two browns 52 levels apart, and between them a ramp 11 levels off their blends.
+    const [left, right]: Rgba[] = [
+      [120, 80, 60, 255],
+      [150, 110, 90, 255],
+    ]
+    const colors = Uint8Array.from([left, right, [137, 107, 77]].flatMap((c) => c.slice(0, 3)))
+    const { image, labels, gradient } = scene(
+      new Map([
+        [18, mix(0.8, 14, left, right)],
+        [19, mix(0.55, 14, left, right)],
+        [20, mix(0.3, 14, left, right)],
+      ]),
+      [],
+      left,
+      right,
+    )
+    expect(dissolveBlendBands(image, labels, colors, gradient, FLAT)).toBe(3 * H)
+  })
+
+  it('keeps a band whose pixels are no blends, though their mean is one', () => {
+    const { image, labels, gradient } = scene(
+      new Map([
+        [19, mix(0.7, 60)],
+        [20, mix(0.3, -60)],
+      ]),
+    )
+    expect(dissolveBlendBands(image, labels, palette, gradient, FLAT)).toBe(0)
   })
 
   it('keeps a stroke drawn in an intermediate color', () => {

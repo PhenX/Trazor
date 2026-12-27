@@ -49,6 +49,13 @@
  *      between, dissolves back into them; a hair that runs across one field
  *      from outline to outline, a stroke of their ink too thin to reach full
  *      coverage, goes to the outline whose ink it is (`dissolveBlendBands`).
+ *   7. Each pixel of a soft edge then goes to a color that covers it: a thin
+ *      outline in the color of the dark fill beside it, the specks and dashes a
+ *      third fill leaves along an edge, the washed-out end of a line, a corner
+ *      that pokes into the next fill, the border compression noise makes ragged
+ *      between two near fills (`settleSoftEdges`).
+ *   8. A fill most of whose flat pixels carry one color is painted that color,
+ *      rather than the mean of its slight shades (`paintLeadColors`).
  *
  * Deterministic: fixed scan and neighbor order throughout, priority-queue ties
  * broken by pixel index, merge candidates ordered by (ΔE, region ids). The
@@ -67,6 +74,7 @@ import type { BinaryMask, LabelMap, RasterImage } from '@trazor/core'
 import { toOklabBuffer } from './convert'
 import { dissolveBlendBands, returnSeamPixels } from './mixture'
 import { representedRegions } from './represent'
+import { settleSoftEdges } from './settle'
 import { unmixThinInks } from './unmix'
 
 export interface SegmentOptions {
@@ -1224,10 +1232,12 @@ export function segmentRegions(image: RasterImage, opts: SegmentOptions = {}): S
   returnSeamPixels(image, labels, paletteRgb, scale)
   // ---- 6. A thin band of blend colors dissolves into the two regions it runs between ----
   dissolveBlendBands(image, labels, paletteRgb, grad, flatThreshold, scale)
+  // ---- 7. Each pixel of a soft edge goes to a color that covers it ----
+  settleSoftEdges(image, labels, paletteRgb, grad, flatThreshold, scale)
   for (let p = 0; p < n; p++) {
     if (out[p] >= 0) counts[out[p]]++
   }
-  // ---- 7. A fill most of whose flat pixels carry one color is painted that color ----
+  // ---- 8. A fill most of whose flat pixels carry one color is painted that color ----
   paintLeadColors(image.data, labels, grad, flatThreshold, paletteRgb, paletteHex, scale)
 
   return compactLabels({ labels, paletteHex, paletteRgb, counts })

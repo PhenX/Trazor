@@ -779,10 +779,11 @@ tangents}.rs`, cross-checked against an inkvec build): the description length
   the sRGB blend inversion, from `crates/inkvec-trace/src/coverage.rs`), the
   interior palette read (`interiorPaletteColors`), the CIEDE2000 “same ink”
   merge floor (`quantize.ts`, its `SAME_INK_DE00`), the mixture-label
-  absorption pass, and the seam return and blend-band dissolve after region
-  growing (`packages/raster/src/mixture.ts`) — its ink-idea test
-  (`crates/inkvec-trace/src/color.rs`): a label whose pixels are coverage
-  blends of its two neighbors, and which fills little interior, is not an ink —
+  absorption pass, and the seam return, blend-band dissolve and settling of soft
+  edges after region growing (`packages/raster/src/{mixture,settle}.ts`) — its
+  ink-idea test (`crates/inkvec-trace/src/color.rs`): a label whose pixels are
+  coverage blends of its two neighbors, and which fills little interior, is not an
+  ink —
   and the treatment of an ink as color plus opacity: a flat translucent region
   (a shadow, glass, steam) is emitted as a face with a `fill-opacity`, its ink
   recovered by inverting the over-white composite the working image carries —

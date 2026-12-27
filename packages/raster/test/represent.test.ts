@@ -37,29 +37,34 @@ describe('overshootResidual', () => {
 })
 
 describe('representedRegions', () => {
-  // A blue field (region 0) holding a 6×8 purple pad (region 1) no mixture of
-  // blue makes, on an image of `side`².
-  function pad(side: number): ReturnType<typeof representedRegions> {
+  /**
+   * A blue field (region 0) of `side`² pixels holding a pad 8 pixels high from
+   * (100, 100) on, one region a color of `columns`, `width` pixels wide each.
+   */
+  function pads(
+    side: number,
+    width: number,
+    columns: readonly (readonly number[])[],
+  ): ReturnType<typeof representedRegions> {
+    const colors = [[71, 121, 170], ...columns]
     const rgba = new Uint8ClampedArray(side * side * 4)
     const region = new Int32Array(side * side)
     for (let y = 0; y < side; y++) {
       for (let x = 0; x < side; x++) {
         const p = y * side + x
-        const inPad = x >= 100 && x < 106 && y >= 100 && y < 108
-        region[p] = inPad ? 1 : 0
-        rgba.set(inPad ? [61, 58, 106, 255] : [71, 121, 170, 255], p * 4)
+        const column = Math.floor((x - 100) / width)
+        const r = y >= 100 && y < 108 && column >= 0 && column < columns.length ? column + 1 : 0
+        region[p] = r
+        rgba.set([...colors[r], 255], p * 4)
       }
     }
-    const regionRgb = Float64Array.from([
-      71 / 255,
-      121 / 255,
-      170 / 255,
-      61 / 255,
-      58 / 255,
-      106 / 255,
-    ])
-    return representedRegions(rgba, region, side, side, regionRgb, Uint8Array.from([0, 1]), 1)
+    const regionRgb = Float64Array.from(colors.flat(), (v) => v / 255)
+    const candidate = Uint8Array.from(colors, (_, r) => (r === 0 ? 0 : 1))
+    return representedRegions(rgba, region, side, side, regionRgb, candidate, 1)
   }
+  /** A purple pad, 6 × 8, no mixture of blue makes. */
+  const pad = (side: number): ReturnType<typeof representedRegions> =>
+    pads(side, 6, [[61, 58, 106]])
 
   it('counts a small region represented at its own scale when the image share is out of reach', () => {
     // 48 voting pixels: at 200² they reach the image's share (20); at 400² the
@@ -67,5 +72,20 @@ describe('representedRegions', () => {
     // own scale.
     expect(pad(200).represented[1]).toBe(1)
     expect(pad(400).represented[1]).toBe(2)
+  })
+
+  it('reads a color against other inks, not another piece of its own', () => {
+    // The pad in two halves two shades apart: each explains the other's color.
+    const halves = [
+      [61, 58, 106],
+      [63, 60, 108],
+    ]
+    expect([...pads(120, 2, halves).represented]).toEqual([0, 1, 1])
+    // A third of the way to the blue, the second half is the soft edge of the first.
+    const edge = [
+      [61, 58, 106],
+      [64, 78, 126],
+    ]
+    expect(pads(120, 2, edge).represented[2]).toBe(0)
   })
 })

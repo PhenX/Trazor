@@ -31,7 +31,8 @@
  * sides — no convex mixture of the regions around it, nor their resampling
  * overshoot, makes it (`mixtureResidual`, `overshootResidual`) — and which
  * stands apart from each side it runs along (`UNMIX_MIN_CONTRAST`, the
- * rescue's bar for a feature): an ink nearer a side than that is the side's
+ * rescue's bar for a feature, half of it for an ink the image fills an area
+ * with, `UNMIX_KNOWN_INK`): an ink nearer a side than that is the side's
  * own rim, compression smearing the edge's chroma or ringing past it. Such a
  * rim, a shaded region (wider than a rim) and a web of several inks (a
  * residual no single ink explains) keep their mean. Where most of a region's
@@ -128,6 +129,15 @@ const UNMIX_LINE_CONTRAST = 0.125
 
 /** Oklab distance within which the sides of a feature are one field (the rescue's `RESCUE_ONE_FIELD`). */
 const UNMIX_ONE_FIELD = 0.1
+
+/**
+ * Oklab distance within which a thin feature's ink is one the image fills an
+ * area with, and the least such area, in source pixels: a region whose flat core
+ * speaks for it. A stroke of an ink the drawing uses need stand apart from two
+ * different sides by no more than from one field.
+ */
+const UNMIX_KNOWN_INK = 0.06
+const UNMIX_KNOWN_AREA = 64
 
 /**
  * Least share of the leading side's fields a side must hold to be one the
@@ -448,12 +458,21 @@ export function unmixThinInks(
     )
   }
 
+  // The areas the image fills with one ink, and whether a color (Oklab) is one of those inks.
+  const fills: number[] = []
+  for (let r = 0; r < regionCount; r++) {
+    if (coreless[r] === 0 && size[r] >= UNMIX_KNOWN_AREA * scale * scale) fills.push(r)
+  }
+  const isKnown = (c: readonly number[]): boolean =>
+    fills.some((r) => distance(c, [mL[r], mA[r], mB[r]]) < UNMIX_KNOWN_INK)
+
   // Whether an ink (encoded sRGB, `c`) stands apart from every side that
   // borders the region along a good part of it (`UNMIX_SIDE_SHARE` of the
   // leading side's fields): by `UNMIX_MIN_CONTRAST` (Oklab) when those sides
-  // are of different colors, by `UNMIX_LINE_CONTRAST` when they are one field.
-  // An ink nearer a side than that is that side's own rim — compression
-  // smearing an edge's chroma, a ringing halo — not a feature drawn there.
+  // are of different colors, by `UNMIX_LINE_CONTRAST` when they are one field or
+  // the ink fills an area elsewhere. An ink nearer a side than that is that
+  // side's own rim — compression smearing an edge's chroma, a ringing halo —
+  // not a feature drawn there.
   const standsApart = (
     c: Float64Array,
     sides: number[],
@@ -478,8 +497,8 @@ export function unmixThinInks(
         }
       }
     }
-    const bar = oneField ? UNMIX_LINE_CONTRAST : UNMIX_MIN_CONTRAST
     const own = rgbToOklab(c[0], c[1], c[2])
+    const bar = oneField || isKnown(own) ? UNMIX_LINE_CONTRAST : UNMIX_MIN_CONTRAST
     for (const q of near) if (distance(own, q) < bar) return false
     return true
   }
