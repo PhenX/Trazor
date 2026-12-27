@@ -28,6 +28,25 @@ function scene(): RasterImage {
   return img
 }
 
+/**
+ * A letter's fill with a rim along its left end and dark lines drawn across the
+ * fill from the rim: the rim's sheet stops beneath the lines' tips, or runs on
+ * under them to their far ends where each color is a part to produce.
+ */
+function letter(): RasterImage {
+  const img = createRaster(72, 72)
+  fillRaster(img, 250, 248, 240)
+  for (let y = 10; y < 62; y++) {
+    for (let x = 6; x < 66; x++) {
+      const row = (y - 10) % 17
+      if (x < 24) setPixel(img, x, y, 240, 200, 60)
+      else if (row >= 8 && row < 12) setPixel(img, x, y, 20, 20, 30)
+      else setPixel(img, x, y, 150, 150, 160)
+    }
+  }
+  return img
+}
+
 /** Ink art with a hole and a few specks — enough boundary work for bw mode. */
 function inkArt(): RasterImage {
   const img = createRaster(64, 64)
@@ -159,6 +178,16 @@ describe('ring cache', () => {
     const back = await run(img, { ...base, smoothing: 0.9 }, cache)
     expect(stats(cache).ringHits).toBe(1)
     expect(back.svg).toBe((await run(img, { ...base, smoothing: 0.9 })).svg)
+  })
+
+  it('cuts the sheets afresh where each color becomes a part to produce, and back', async () => {
+    const img = letter()
+    const cache: StageCache = {}
+    const base = { mode: 'color' as const, paletteSize: 4, autoPaletteSize: false }
+    for (const groupByColor of [false, true, false]) {
+      const cached = await run(img, { ...base, groupByColor }, cache)
+      expect(cached.svg).toBe((await run(img, { ...base, groupByColor })).svg)
+    }
   })
 
   it('keeps one ring set at a time, so an older warm palette re-decomposes', async () => {

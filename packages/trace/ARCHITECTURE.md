@@ -46,6 +46,10 @@ Implemented from Selinger 2003, clean-room. For one crack ring:
 2. **Straightness + optimal polygon** (`polyfit.ts`, §2.2) — the constraint-vector walk finds each vertex's furthest
    straight reach; a two-phase DP then minimizes segment count, then chord penalty (from the O(1) prefix moments in
    `sums.ts`). This always runs on the **integer** lattice ring (unit steps are load-bearing for the straightness analysis).
+   With a `coverage` field, whose size is the image's, an edge that runs along the image's border beside pixels covered
+   whole lies on the border (`borderReach` in `closed.ts` bounds the straight reach): there the image cuts the shape off,
+   and an edge a pixel aslant of it would show the color painted beneath as a sliver between the two. Where the outline
+   still crosses the outermost pixels, the vertex it leaves the border at is the dynamic program's to place.
    - _optional sub-pixel_ (`refine.ts`): with a `coverage` field, each ring point is moved onto the field's coverage = ½
      level set **after** the polygon indices are chosen — inkvec stage 07 (`refine_subpixel`, `docs/REFERENCES.md`): the
      local tangent is the direction of the optimal-polygon edge the point lies on (lattice neighbours only point along
@@ -57,13 +61,20 @@ Implemented from Selinger 2003, clean-room. For one crack ring:
      half-plane coverage of a unit square (no bias towards the ½ grid, where a bilinear root-find leaves a slanted edge
      ~0.15 px fat) and a ridge or soft profile falling back to a root-find. The refined positions feed the moment sums,
      the vertex adjustment and the run fitter's samples, so each segment tracks the true anti-aliased edge instead of the
-     staircase. Hard edges (no partial pixel) and the image border are left on the lattice. A caller may pass a per-point
-     **set-back**, added along the same normal after the search: the engine sets a stacked base layer's edge back a pixel
-     beneath a sheet painted above it wherever that sheet reaches the base's outline, so the hidden edge follows the
+     staircase. Hard edges (no partial pixel) and the image border are left on the lattice. A side that meets an edge
+     along the border then runs straight to it (`sidesToBorder` in `closed.ts`): the lattice point where the ring reaches
+     the border lies up to a pixel off the side's line, and the polygon's short edge from the line to it is dropped where
+     the ring's points along it lie on that line and the line meets the border within a pixel of the lattice point. The
+     ring's own point at that vertex moves with it. A caller may pass a per-point
+     **set-back**, added along the same normal after the search: the engine sets a stacked base layer's edge back up to a
+     pixel beneath a sheet painted above it wherever that sheet reaches the base's outline, so the hidden edge follows the
      sheet's true edge at depth instead of coinciding with it. A set-back point is fitted no tighter than a lattice point
-     (σ ½ px) and stays out of the coverage patch below.
+     (σ ½ px) and stays out of the coverage patch below; a chamfer stub beside an edge that shows on fewer than three
+     samples off its chamfers is kept, so no tip is drawn to where a hidden edge would have met another
+     (`RingFit.hidden`, `edgeShows` in `runfit.ts`).
 3. **Vertex adjustment** (`adjust.ts`, §2.3.1) — move each polygon vertex to the least-squares intersection of its two
-   incident edge lines, constrained to the unit square around the (possibly refined) vertex.
+   incident edge lines, constrained to the unit square around the (possibly refined) vertex; one on the image's border
+   only slides along it, up to a pixel.
 4. **Corner analysis** (`smooth.ts`, §2.3.2) — the `alphamax` parameter (from `settings.smoothing`) decides corner vs
    smooth at each vertex. When a `cornerThreshold` is supplied it refines that call to be angle- and scale-aware: a vertex
    whose shorter incident edge is sub-pixel is never a corner (staircase/aliasing jags stay smooth), a genuinely sharp
@@ -74,26 +85,53 @@ Implemented from Selinger 2003, clean-room. For one crack ring:
    inscribe-at-curves bias). This ports inkvec's stage 11 (`crates/inkvec-fit/{multimodel,curves,merge}.rs`) in a
    browser-fast form: rather than inkvec's DP over every point, the DP runs over a bounded candidate set — the
    optimal-polygon vertices (Selinger §2.2) as breakpoints, the discrete-curvature sign changes and a coarse stride inside
-   a long polygon edge — and over the O(k²) spans of that candidate graph picks the segmentation and the per-span model
+   a long polygon edge, thinned evenly to 256 candidates a run (a gap between two never reaches four strides) — and over the
+   O(k²) spans of that candidate graph picks the segmentation and the per-span model
    (line / circular arc / G1 cubic) jointly under `0.5·χ² + λ·params` (χ² weighted by per-point `1/σ²`, `λ = ln(extent /
-precision) ≈ 8.5` at 512 px, a span admissible only when every sample lies within `τ·σ`, `τ = 2` — inkvec's objective).
+precision) ≈ 8.5` at 512 px, a span admissible only when every sample lies within `τ·σ`, `τ = 2` — inkvec's objective;
+   an arc only when its radius is at least each interior sample's band, so a lattice corner held to a pixel never
+   bends a circle under a pixel through it, drawn the long way round as a bead).
    `σ` is 0.1 px where a sample was snapped onto the sub-pixel edge, 0.06 px on an axis-aligned stretch of a refined
    ring's polygon that stayed on the lattice (a hard edge the drawing put on the grid, or the image border), ½ px
    elsewhere on the lattice. A stacked layer's field measures each point's own uncertainty from the two pixels beside
    it (noise over contrast over the coverage step, inkvec's `position_sigma`): a snapped sample on a soft edge is held
    to that where it is looser, and a sample the field refused to move — its two pixels on the same side of ½ and none
    past them crossing it, a ramp the label pass cut away from its ½ level — stays on the lattice, held as loosely as
-   its distance to that level, never tighter than ½ px nor looser than the search's 1 px reach. A corner is a polygon
-   vertex (read on the unadjusted polygon) turning at least 45° (inkvec
-   `CORNER_DEGREES`) that `cornerAt` also calls a corner, so `smoothing` keeps its say; two vertices a chamfer stub apart
-   (≤ 2.5 px, the anti-aliasing's cut across one sharp corner, each turning part of the way) are judged as one vertex at
-   the stub's middle. The samples must turn there too: around a small round — a stroke's cap — the lattice polygon
-   turns ~45° at every vertex while the refined samples run smooth, and a corner there draws the cap as a pointed
-   arch. So each side's tangent at the vertex is read from that side's samples, up to the neighbouring vertex and a
-   tangent window's reach, the vertex's own anti-aliasing chamfer left out: the tangent of the circle they fit within
-   the measurement model (a straight side fits a huge one), else the widest Savitzky–Golay window the model accepts
-   (`sideTangents`), and the two must turn by 45° as well. A corner is a forced breakpoint, a non-corner join keeps the shared data tangent so it stays G1. A
-   rounded corner the polygon split
+   its distance to that level, never tighter than ½ px nor looser than the search's 1 px reach. A staircase corner
+   inside a polygon edge whose probes read partial coverage but none across ½ — or cross it only through the values
+   the field filled in beyond the rim, which read as the measured pixel beside them would continue (`along`) stay on
+   its side — lies past the reach of the edge its neighbours located (a soft line the label pass widened). Up to three
+   such corners in a row, between two neighbours the search moved onto the edge at σ under ½ px, stay on the lattice
+   held at that reach, so the fit follows the neighbours instead of turning out to each corner; so do up to seven where
+   the next located point beyond each neighbour lies within ½ px of the line through the two (the edge runs straight
+   across the longer step of a shallower slope). A neighbour the search moved through a value the field filled in has
+   no σ of its own; it counts as located where it lies within ½ px of the line through the nearest points measured on
+   either side, and closing a held run it is held as tightly as they are, or as its distance from their line. Those two
+   wider runs are not held where the field reports the pixel outside the corner underlaid (`SignedField.underlaid`):
+   a stacked layer painted between this layer and that label may run its own edge a pixel back from these lattice
+   corners, and an outline drawn along the located edge, further in, would leave it showing. Any other such corner is
+   held at least as loosely as a lattice point, never as a hard edge on the grid. A corner is a polygon vertex (read on
+   the unadjusted polygon) turning at least 45° (inkvec `CORNER_DEGREES`) that `cornerAt` also calls a corner, so
+   `smoothing` keeps its say; two vertices a chamfer stub apart (≤ 2.5 px, the anti-aliasing's cut across one sharp
+   corner, each turning part of the way) are judged as one vertex at the stub's middle, and take one apex where the
+   edges beyond the stub meet, the stub dropping out (`tipApex`; `collapseChamfers` in the geometric refit) — unless
+   the way there crosses the ring's other side (`ringCrossing`), as from a notch into the thin stem it leaves, or the
+   image shows the two corners instead (`tipMisfit`). What ends at a stub may as well be blunt or round, and the meeting
+   point of its edges then lies well past the pixels: the edges meeting at the tip and the same edges joined by the stub
+   are both rendered over the coverage observed around the stub (`RingFit.tips`, kept by the polygon stage for each
+   short polygon edge that turns as a pair, `tipWindows`; the faint end of a tip lies past the pixels the field measures,
+   so those up to 3 px out are read between the two colors of the edge beside them as long as they are a blend of the two
+   and the ink only fades) and compared in absolute difference over the source pixels
+   around the triangle between them, where a sliver drawn over pixels that show none costs the area it covers. The tip
+   stands unless it is 0.1 px² worse. Past the geometric range, on a ring with only two corners — which may be the
+   shoulders of a round the polygon cut short — it stands only where it is 0.1 px² better.
+   The samples must turn there too:
+   around a small round — a stroke's cap — the lattice polygon turns ~45° at every vertex while the refined samples run
+   smooth, and a corner there draws the cap as a pointed arch. So each side's tangent at the vertex is read from that
+   side's samples, up to the neighbouring vertex and a tangent window's reach, the vertex's own anti-aliasing chamfer
+   left out: the tangent of the circle they fit within the measurement model (a straight side fits a huge one), else the
+   widest Savitzky–Golay window the model accepts (`sideTangents`), and the two must turn by 45° as well. A corner is a
+   forced breakpoint, a non-corner join keeps the shared data tangent so it stays G1. A rounded corner the polygon split
    into chords becomes one arc; a long arc becomes one arc rather than cubics with line stubs; a jittery straight run one
    line. After the DP a single pass merges adjacent curves one cubic explains (inkvec `merge_free_cubics`) and adjacent
    lines one line explains, and a ring
@@ -121,14 +159,16 @@ precision) ≈ 8.5` at 512 px, a span admissible only when every sample lies wit
    refit** after the DP: every line and arc the DP chose is refitted freely to its samples (a σ-weighted total-least-
    squares line; a geometric circle, Kåsa start and Gauss–Newton polish) instead of pinned to two of them, and each join
    is placed where the models meet — two edges' intersection at a corner, within the chamfer allowance; the tangent
-   point of a line and a round; the sample itself where two lines or two rounds fail to meet near it (one of them is a
-   short transition whose model says little). The samples on a corner's anti-aliasing chamfer (`CORNER_CHAMFER`,
-   reaching further along sharper corners) carry no weight, and a chamfer stub between two corners collapses into one
-   corner (inkvec `adjust_vertices_at`, `sharpen_corners`). A cubic keeps its fit, re-pinned to the joins with its
-   neighbours' tangents (two cubics meeting smoothly share the data tangent at their join, so they stay G1). The refit
-   falls back to the pinned DP fit where it would draw worse than it measured — an arc sweeping far longer than its
-   samples, a cubic whose controls leave them or that, on its own end tangents too, strays more than a pixel from one
-   of its samples.
+   point of a line and a round, or their crossing where the round passes over ¼ px from being tangent; the sample
+   itself where two lines or two rounds fail to meet near it (one of them is a short transition whose model says
+   little). The samples on a corner's anti-aliasing chamfer (`CORNER_CHAMFER`, reaching further along sharper
+   corners) carry no weight, and a chamfer stub between two corners collapses into one corner (inkvec
+   `adjust_vertices_at`, `sharpen_corners`) where the edges beyond it meet near it: between two edges that run side
+   by side it is the blunt end of a thin stroke. A cubic keeps its fit, re-pinned to the joins with its neighbors'
+   tangents (two cubics meeting smoothly share the data tangent at their join, so they stay G1). The refit falls back
+   to the pinned DP fit where it would draw worse than it measured — an arc sweeping far longer than its samples, a
+   cubic whose controls leave them or that, on its own end tangents too, strays more than a pixel from one of its
+   samples.
 
    **Illustration mode** (`smoothing > 0.5`) reads refined samples at `σ ≥ 0.2`, so higher smoothing simplifies (a
    hand-drawn outline's wobble spanned by one model), and makes every join inside a span smooth. The DP prices a chord
@@ -141,23 +181,27 @@ precision) ≈ 8.5` at 512 px, a span admissible only when every sample lies wit
    arms): a piece of a sample or two cannot place two arms by itself, and its free fit — a negative arm, or one several
    chords long — would otherwise swing the shared directions. The spline is held to the mode's band, narrowed on a clean
    edge: the refined samples' RMS residual about the DP's fit measures the edge's noise, and below half σ the band
-   narrows with it, to half. A DP segment outside the DP's own band — its best effort where nothing was admissible, as
-   along a straight edge whose lattice staircase leaves corners past the band — stays as it is, so the spline does not
-   bend through those corners, and pins its own end directions so its neighbours meet it smoothly. A DP line that is a
-   straight edge of the drawing — inside that band, no line beside it turning away, no neighbouring arc whose circle
-   runs through its samples, no bow above the noise — stays a line, and a DP arc inside the band keeps its circle unless
-   it meets such a line or another kept arc at a turn; both pin their knots' directions, so their neighbours meet them
-   smoothly. An arc that gives up its circle becomes one cubic piece per quarter turn. A piece the spline cannot keep inside the band — or that throws a loop between two samples, carries
-   an arm longer than its chord or turns past a quarter circle — is split at its worst sample, then climbs a fallback
-   ladder: a lattice staircase step merges into a smooth neighbour, a long piece splits again (clear of its ends, so the
-   step rule cannot merge the new knot back), then a pinned chord, free directions at its knots (a turn the corner rule
-   let through becomes a corner), the chords through its samples; whatever still fails keeps the DP's own segments.
-   Each repair is re-solved only within two pieces of it: the knot directions couple neighbours, and a solve reaching
-   further moves admissible pieces out of the band for the next round to repair. Knots are then removed wherever the
-   merged piece stays inside the band and the description length does not grow — the outer directions kept, or
-   re-chosen by a free fit with the smooth neighbours refit to meet them — and the whole span is solved once more, kept
-   when every piece stays inside the band and χ² does not grow. A cutout chain is refit once, like any span, so an edge
-   two regions share stays one fit.
+   narrows with it, to half — never past one that keeps the lattice samples inside the DP's own fit, so a staircase
+   corner held at the search's reach does not break the spline at every corner. A DP segment outside the DP's own
+   band — its best effort where nothing was admissible, as along a straight edge whose lattice staircase leaves corners
+   past the band — stays as it is, so the spline does not bend through those corners, and pins its own end directions so
+   its neighbours meet it smoothly. A DP line that is a straight edge of the drawing — inside that band, no line beside
+   it turning away, no neighbouring arc whose circle runs through its samples, no bow above the noise — stays a line,
+   and a DP arc inside the band keeps its circle unless it meets such a line or another kept arc at a turn; both pin
+   their knots' directions, so their neighbours meet them smoothly. An arc that gives up its circle becomes one cubic
+   piece per quarter turn. A piece the spline cannot keep inside the band — or that throws a loop between two samples,
+   carries an arm longer than its chord or turns past a quarter circle — is split at its worst sample (a knot is pinned
+   on its sample, so a worst sample held looser than a lattice point, a staircase corner left past the search's reach or
+   a refused point, passes the knot to the nearest sample within two held no looser), then climbs a fallback ladder: a
+   lattice staircase step merges into a smooth neighbour, a long piece splits again (clear of its ends, so the step rule
+   cannot merge the new knot back), then a pinned chord, free directions at its knots (a turn the corner rule let
+   through becomes a corner), the chords through its samples; whatever still fails keeps the DP's own segments. Each
+   repair is re-solved only within two pieces of it: the knot directions couple neighbours, and a solve
+   reaching further moves admissible pieces out of the band for the next round to repair. Knots are then removed
+   wherever the merged piece stays inside the band and the description length does not grow — the outer directions kept,
+   or re-chosen by a free fit with the smooth neighbours refit to meet them — and the whole span is solved once more,
+   kept when every piece stays inside the band and χ² does not grow. A cutout chain is refit once, like any span, so an
+   edge two regions share stays one fit.
 
    The DP is kept browser-fast without changing what it draws. A span prices an
    arc or a cubic only when a curve could actually beat the pinned line — inkvec's

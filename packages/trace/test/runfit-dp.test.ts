@@ -278,6 +278,165 @@ describe('run-fit dynamic program', () => {
     expect(JSON.stringify(full)).toBe(JSON.stringify(none))
   })
 
+  /**
+   * 400 strokes of a zigzag, each 10 px long and square to the next, then `side` px
+   * straight on along the axis they turn about, sampled every pixel; and how far a
+   * point is from that line.
+   */
+  function zigzag(side: number): {
+    geom: number[]
+    vertices: number[]
+    off: (p: [number, number]) => number
+  } {
+    const [strokes, long] = [400, 10]
+    const geom: number[] = [0, 0]
+    const vertices = [0]
+    for (let k = 0; k < strokes; k++) {
+      for (let i = 1; i <= long; i++) {
+        geom.push((k * long + i) * Math.SQRT1_2, (k % 2 === 0 ? i : long - i) * Math.SQRT1_2)
+      }
+      vertices.push((k + 1) * long)
+    }
+    const end = strokes * long * Math.SQRT1_2
+    for (let i = 1; i <= side; i++) geom.push(end + i, 0)
+    if (side > 0) vertices.push(strokes * long + side)
+    const off = ([x, y]: [number, number]): number => {
+      if (x > end) return Math.abs(y)
+      const along = (x / Math.SQRT1_2 / long) % 2
+      return Math.abs(y * Math.SQRT1_2 - ((along < 1 ? along : 2 - along) * long) / 2)
+    }
+    return { geom, vertices, off }
+  }
+
+  /** The path of a run whose samples hold to 0.1 px, no vertex of which counts as a corner. */
+  function onePiece(geom: number[], vertices: number[]): [number, number][] {
+    const commands = fitOpenRuns(geom, Array<number>(geom.length / 2).fill(0.1), vertices, {
+      alphamax: 4 / 3,
+      lambda: descriptionLambda(4000),
+      tau: runTau(),
+      band: runBand(0.2),
+      reach: mergeReach(true),
+      stride: candidateStride(true),
+    })
+    return samplePath([{ type: 'M', x: 0, y: 0 }, ...commands])
+  }
+
+  it('turns at every vertex of a run however many it has', () => {
+    const { geom, vertices, off } = zigzag(0)
+    expect(Math.max(...onePiece(geom, vertices).map(off))).toBeLessThan(0.3)
+  })
+
+  it('keeps a long side straight however many vertices the run has', () => {
+    const { geom, vertices, off } = zigzag(104)
+    // The side ends on a sample a corner's anti-aliasing cut across, off its line.
+    geom[geom.length - 1] = 0.7
+    const path = onePiece(geom, vertices)
+    const side = path.filter(([x]) => x > geom[geom.length - 2] - 100)
+    expect(side.filter(([x]) => x < geom[geom.length - 2] - 12).length).toBeGreaterThan(3)
+    expect(Math.max(...side.filter(([x]) => x < geom[geom.length - 2] - 12).map(off))).toBeLessThan(
+      0.1,
+    )
+  })
+
+  it.each([110, 150])('keeps flat sides of %i px straight beside long noisy edges', (side) => {
+    // Ten sides, each followed by 240 px of ripples: a noisy edge offers far more
+    // places to end a segment than a side sampled exactly on its line.
+    const [ripples, period] = [240, 24]
+    const geom = [0, 0]
+    const vertices = [0]
+    for (let k = 0; k < 10; k++) {
+      const x0 = k * (side + ripples)
+      for (let i = 1; i <= side; i++) geom.push(x0 + i, i === side ? 0.7 : 0)
+      vertices.push(x0 + side)
+      for (let i = 1; i <= ripples; i++) {
+        const noise = 0.08 * Math.sin(i * i * 1.7 + k)
+        geom.push(x0 + side + i, 2 * Math.sin((2 * Math.PI * i) / period) + noise)
+        if (i % (period / 2) === period / 4) vertices.push(x0 + side + i)
+      }
+      vertices.push(x0 + side + ripples)
+    }
+    const path = onePiece(geom, vertices)
+    const off = path.filter(([x]) => {
+      const at = x % (side + ripples)
+      return at > 12 && at < side - 12
+    })
+    expect(off.length).toBeGreaterThan(50)
+    expect(Math.max(...off.map(([, y]) => Math.abs(y)))).toBeLessThan(0.2)
+  })
+
+  it('pins no knot on a staircase corner held at the search’s reach', () => {
+    // A soft wavy edge whose samples lie on it at 0.1 px, but for two staircase
+    // corners left 1.1 and 1.3 px outside it and held at σ 1 px, as the
+    // refinement leaves the corners of a soft line the label pass widened.
+    const edge = (x: number): number =>
+      100 + 4.74 * Math.sin(0.0467 * x + 0.557) + 1.2 * Math.sin(0.2497 * x)
+    const geom: number[] = []
+    const sigma: number[] = []
+    for (let i = 0; i < 67; i++) {
+      geom.push(100 + i, edge(i))
+      sigma.push(0.1)
+    }
+    for (const [i, d] of [
+      [24, 1.284],
+      [39, 1.111],
+    ]) {
+      const slope = (edge(i + 0.01) - edge(i - 0.01)) / 0.02
+      const l = Math.hypot(1, slope)
+      geom[i * 2] -= (slope / l) * d
+      geom[i * 2 + 1] += d / l
+      sigma[i] = 1
+    }
+    const cmds = fitOpenRuns(geom, sigma, [0, 66], {
+      alphamax: (0.8 * 4) / 3,
+      lambda: descriptionLambda(1600),
+      tau: runTau(),
+      band: runBand(0.2),
+      reach: mergeReach(true),
+      stride: candidateStride(true),
+      extent: 1600,
+    })
+    const pts = samplePath([{ type: 'M', x: geom[0], y: geom[1] } as PathCommand, ...cmds])
+    const worst = Math.max(...pts.map(([x, y]) => Math.abs(y - edge(x - 100))))
+    expect(worst).toBeLessThan(0.5)
+  })
+
+  it('draws no circle smaller than a lattice corner’s band through it', () => {
+    // A thin strand's end: two straight sides 0.6 px apart, the hairpin
+    // between them through one lattice corner left 1.6 px out and held at σ ½.
+    // The circle through the hairpin's three samples is under a pixel across,
+    // and the arc drawn the long way round through the corner beads the end.
+    const samples: [number, number, number][] = []
+    for (let x = 8; x >= 0; x--) samples.push([x, 0, 0.1])
+    samples.push([-1.6, -0.3, 0.5])
+    for (let x = 0; x <= 8; x++) samples.push([x + 0.1, -0.6, 0.1])
+    const geom = samples.flatMap(([x, y]) => [x, y])
+    const sigma = samples.map(([, , s]) => s)
+    const n = samples.length
+    const cmds = fitOpenRuns(geom, sigma, [0, 8, 10, n - 1], {
+      alphamax: (0.25 * 4) / 3,
+      lambda: descriptionLambda(1600),
+      tau: runTau(),
+      band: runBand(0.2),
+      reach: mergeReach(true),
+      stride: candidateStride(true),
+      extent: 1600,
+    })
+    // Distance of the drawn outline from the polyline through the samples.
+    const off = (x: number, y: number): number => {
+      let best = Infinity
+      for (let i = 0; i + 1 < n; i++) {
+        const [ax, ay] = samples[i]
+        const dx = samples[i + 1][0] - ax
+        const dy = samples[i + 1][1] - ay
+        const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)))
+        best = Math.min(best, Math.hypot(ax + dx * t - x, ay + dy * t - y))
+      }
+      return best
+    }
+    const pts = samplePath([{ type: 'M', x: geom[0], y: geom[1] } as PathCommand, ...cmds])
+    expect(Math.max(...pts.map(([x, y]) => off(x, y)))).toBeLessThan(0.3)
+  })
+
   it('is deterministic', () => {
     const { mask, field } = diskMaskField(128, 64, 64, 40)
     const a = JSON.stringify(trace(mask, field))

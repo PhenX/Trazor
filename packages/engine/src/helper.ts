@@ -40,6 +40,8 @@ import type {
   WorkerScope,
 } from './protocol'
 import { sheetSetback } from './setback'
+import { fillSheet, stackSheets } from './sheets'
+import type { StackSheets } from './sheets'
 
 /**
  * The working image whose RGBA bytes boundary refinement reads directly, and,
@@ -59,27 +61,14 @@ interface LayerRefine {
   alpha?: GrayImage
 }
 
-/**
- * The stacked plan, its derived pixel buckets, the scratch buffers the layer
- * floods reuse, and the layers decomposed so far.
- */
+/** The stacked plan, its base layers' sheets, and the layers decomposed so far. */
 interface StackState {
   msg: HelperStackMessage
-  labels: Int32Array
-  order: Int32Array
-  /** Paint position of each label among the base layers (-1 = none). */
-  position: Int32Array
-  /** Pixel indices bucketed by label: label `l` owns `bucket[offset[l]..offset[l+1]]`. */
-  offset: Int32Array
-  bucket: Int32Array
+  sheets: StackSheets
   islandLabels: Int32Array
   islandPixels: Int32Array
   islandOffsets: Int32Array
-  /** Running union membership (1 = still stacked) and the layer it stands for. */
-  union: Uint8Array
-  unionLayer: number
   mask: BinaryMask
-  flood: Int32Array
   /** Per layer index: its decomposed rings and their adjusted polygons. */
   layers: Map<number, { paths: CrackPath[]; polygons?: (RingFit | null)[] }>
 }
@@ -361,10 +350,10 @@ export function installHelperHandler(scope: WorkerScope): void {
   }
 
   /**
-   * Stacked layer `unit`: union flood mask → rings → curve chain. The rings and,
-   * when the run wants them, their polygons are built together, while `st.mask`
-   * still holds the layer's mask the boundary field reads; a layer whose rings
-   * were kept by a `pixel` run is decomposed again for its polygons.
+   * Stacked layer `unit`: sheet → rings → curve chain. The rings and, when the
+   * run wants them, their polygons are built together, while `st.mask` still
+   * holds the layer's mask the boundary field reads; a layer whose rings were
+   * kept by a `pixel` run is decomposed again for its polygons.
    */
   function traceLayer(
     curve: TraceCurveOptions,
@@ -383,7 +372,7 @@ export function installHelperHandler(scope: WorkerScope): void {
         const field = refine ? layerFieldOf(st, unit, refine, translucent) : undefined
         // A base layer's edge under a sheet above it is set back beneath the
         // sheet (the coordinator's `layerPolygons`); an island hides nothing.
-        const base = field !== undefined && unit < st.order.length
+        const base = field !== undefined && unit < st.sheets.plan.order.length
         entry.polygons = paths.map((p) =>
           ringPolygon(
             p.points,
@@ -392,14 +381,15 @@ export function installHelperHandler(scope: WorkerScope): void {
               ? sheetSetback(
                   p.points,
                   st.mask.data,
-                  st.labels,
-                  st.position,
+                  st.sheets.plan.stackLabels,
+                  st.sheets.position,
                   unit,
                   st.msg.width,
                   st.msg.height,
                   curve.scale,
                 )
               : undefined,
+            curve.scale,
           ),
         )
       }
@@ -416,18 +406,20 @@ export function installHelperHandler(scope: WorkerScope): void {
     refine: LayerRefine,
     translucent: boolean,
   ): SignedField {
-    const island = unit - st.order.length
+    const island = unit - st.sheets.plan.order.length
     const st2 = imageState
     if (!st2) throw new Error('helper: no working image')
     return layerField({
       width: st.msg.width,
       height: st.msg.height,
       mask: st.mask.data,
-      labels: st.labels,
+      labels: st.sheets.plan.stackLabels,
       pixels: st2.image.data,
       paletteRgb: refine.paletteRgb,
       label: island >= 0 ? st.islandLabels[island] : -1,
       alpha: translucent ? undefined : refine.alpha,
+      position: island >= 0 ? undefined : st.sheets.position,
+      layer: island >= 0 ? undefined : unit,
     })
   }
 
@@ -440,7 +432,10 @@ export function installHelperHandler(scope: WorkerScope): void {
     let polygon: RingFit | null = null
     if (curve.curveMode !== 'pixel') {
       const held = st.polygons[local]
-      polygon = held === undefined ? ringPolygon(runAt(st.msg.rings, local), st.coverage) : held
+      polygon =
+        held === undefined
+          ? ringPolygon(runAt(st.msg.rings, local), st.coverage, undefined, curve.scale)
+          : held
       st.polygons[local] = polygon
     }
     // The lattice ring is read only where there is no polygon to fit (pixel
@@ -522,83 +517,19 @@ export function installHelperHandler(scope: WorkerScope): void {
     }
     return st.alphaField
   }
-
-  /**
-   * Rings of one stacked layer. A base layer's mask is the union components its
-   * own color reaches: the union for layer `i` is every labeled pixel whose
-   * label paints at position `i` or above, flooded 4-connected from the layer's
-   * own pixels. An island layer's mask is exactly its own pixels.
-   */
-  function decomposeLayer(st: StackState, layer: number): CrackPath[] {
-    const { width, height, turnPolicy } = st.msg
-    const floor = Math.max(1, st.msg.minArea)
-    const cut = st.mask.data
-    cut.fill(0)
-
-    if (layer >= st.order.length) {
-      const island = layer - st.order.length
-      for (let k = st.islandOffsets[island]; k < st.islandOffsets[island + 1]; k++) {
-        cut[st.islandPixels[k]] = 1
-      }
-      return decomposeMask(st.mask, turnPolicy, floor)
-    }
-
-    advanceUnion(st, layer)
-    const label = st.order[layer]
-    const union = st.union
-    const flood = st.flood
-    const nPix = width * height
-    let sp = 0
-    for (let k = st.offset[label]; k < st.offset[label + 1]; k++) {
-      const p = st.bucket[k]
-      if (cut[p] === 0) {
-        cut[p] = 1
-        flood[sp++] = p
-      }
-    }
-    while (sp > 0) {
-      const p = flood[--sp]
-      const x = p - ((p / width) | 0) * width
-      if (x > 0 && union[p - 1] === 1 && cut[p - 1] === 0) {
-        cut[p - 1] = 1
-        flood[sp++] = p - 1
-      }
-      if (x < width - 1 && union[p + 1] === 1 && cut[p + 1] === 0) {
-        cut[p + 1] = 1
-        flood[sp++] = p + 1
-      }
-      if (p >= width && union[p - width] === 1 && cut[p - width] === 0) {
-        cut[p - width] = 1
-        flood[sp++] = p - width
-      }
-      if (p < nPix - width && union[p + width] === 1 && cut[p + width] === 0) {
-        cut[p + width] = 1
-        flood[sp++] = p + width
-      }
-    }
-    return decomposeMask(st.mask, turnPolicy, floor)
-  }
 }
 
-/**
- * Bring the running union up to `layer`: peel the labels that paint below it,
- * one bucket each, so a helper walking its layers in ascending order pays O(n)
- * in total rather than O(layers · n). A layer below the current one rebuilds.
- */
-function advanceUnion(st: StackState, layer: number): void {
-  if (layer < st.unionLayer) {
-    for (let p = 0; p < st.labels.length; p++) {
-      const l = st.labels[p]
-      st.union[p] = l >= 0 && st.position[l] >= layer ? 1 : 0
+/** Rings of one stacked layer: a base layer's sheet, or an island layer's own pixels. */
+function decomposeLayer(st: StackState, layer: number): CrackPath[] {
+  const cut = st.mask.data
+  const island = layer - st.sheets.plan.order.length
+  if (island >= 0) {
+    cut.fill(0)
+    for (let k = st.islandOffsets[island]; k < st.islandOffsets[island + 1]; k++) {
+      cut[st.islandPixels[k]] = 1
     }
-    st.unionLayer = layer
-    return
-  }
-  for (let i = st.unionLayer; i < layer; i++) {
-    const label = st.order[i]
-    for (let k = st.offset[label]; k < st.offset[label + 1]; k++) st.union[st.bucket[k]] = 0
-  }
-  st.unionLayer = layer
+  } else fillSheet(st.sheets, layer, cut)
+  return decomposeMask(st.mask, st.msg.turnPolicy, Math.max(1, st.msg.minArea))
 }
 
 /** Options shared by every unit of one job: `cutout` for chain fitting, else `curve` (plus `layer` for stacked layers). */
@@ -625,43 +556,16 @@ function takeImage(msg: HelperImageMessage): ImageState {
 }
 
 function takeStack(msg: HelperStackMessage): StackState {
-  const labels = new Int32Array(msg.stackLabels)
+  const { width, height, labelCount, scale, whole } = msg
+  const stackLabels = new Int32Array(msg.stackLabels)
   const order = new Int32Array(msg.order)
-  const position = new Int32Array(msg.labelCount).fill(-1)
-  for (let i = 0; i < order.length; i++) position[order[i]] = i
-  // Pixel indices bucketed by label in one O(n) pass, so each layer's flood
-  // seeds from its own pixels (and each peel drops one label) without a rescan.
-  const counts = new Uint32Array(msg.labelCount)
-  const union = new Uint8Array(labels.length)
-  for (let p = 0; p < labels.length; p++) {
-    const l = labels[p]
-    if (l >= 0) {
-      counts[l]++
-      union[p] = 1
-    }
-  }
-  const offset = new Int32Array(msg.labelCount + 1)
-  for (let l = 0; l < msg.labelCount; l++) offset[l + 1] = offset[l] + counts[l]
-  const bucket = new Int32Array(offset[msg.labelCount])
-  const cursor = offset.slice(0, msg.labelCount)
-  for (let p = 0; p < labels.length; p++) {
-    const l = labels[p]
-    if (l >= 0) bucket[cursor[l]++] = p
-  }
   return {
     msg,
-    labels,
-    order,
-    position,
-    offset,
-    bucket,
+    sheets: stackSheets({ stackLabels, labelCount, order, scale, whole }, width),
     islandLabels: new Int32Array(msg.islandLabels),
     islandPixels: new Int32Array(msg.islandPixels),
     islandOffsets: new Int32Array(msg.islandOffsets),
-    union,
-    unionLayer: 0,
-    mask: { width: msg.width, height: msg.height, data: new Uint8Array(labels.length) },
-    flood: new Int32Array(labels.length),
+    mask: { width, height, data: new Uint8Array(width * height) },
     layers: new Map(),
   }
 }

@@ -125,13 +125,15 @@ where it is used. Keep this file up to date when adding or changing algorithms.
   only when the shapes' geometry within the pixel is uncorrelated. Two stacked
   shapes drawn along the same edge are fully correlated there, and compositing
   them leaks the lower color into the edge pixels — a seam of the base color along
-  a sheet's edge. A stacked base layer's edge that runs hidden under a sheet
-  painted above it is therefore set back beneath the sheet
+  a sheet's edge. A stacked base layer therefore runs on beneath a whole region
+  painted above it only where that region lies on it, or where it is the first
+  painted there (`packages/engine/src/sheets.ts`), so few edges coincide, and its edge that
+  runs hidden under a sheet painted above it is set back beneath the sheet
   (`packages/engine/src/setback.ts`, applied by `refineRingToField`). The planar
   chain sets back a hidden edge's shared fit, sampled about a working pixel apart
   with every segment end kept (`fittedPoints`; an arc read in its center form,
   W3C SVG 1.1 F.6.5): each point one source pixel along the normal of the chord
-  across two set-back distances of arc length either side — a centred difference
+  across two set-back distances of arc length either side — a centered difference
   over a wide stencil — where the sheet holds the set-back point and the pixel
   half a pixel past it (`setBackPoints`). A run of moved segments is refitted
   between the fit's corners, every other segment drawn as the shared fit draws
@@ -538,8 +540,9 @@ tangents}.rs`, cross-checked against an inkvec build): the description length
   floor (ΔE₀₀ 1.5) in autoK's near-duplicate merge
   (`packages/raster/src/quantize.ts`) and the region merge's consolidation
   (`packages/raster/src/segment.ts`), where Oklab distance is too strict near
-  black and too loose in saturated hues, and as the visible-fold bound (ΔE₀₀ 10) at
-  which the region merge's `maxRegions` cap stops under `keepVisibleColors`.
+  black and too loose in saturated hues — ΔE₀₀ 1, the just noticeable difference,
+  between two clean fills — and as the visible-fold bound (ΔE₀₀ 10) at which the
+  region merge's `maxRegions` cap stops under `keepVisibleColors`.
 - **Stuart P. Lloyd, “Least squares quantization in PCM”, _IEEE Trans.
   Information Theory_ 28(2), 1982.** The assign/update iterations the k-means
   refinement runs after seeding (`packages/raster/src/quantize.ts`).
@@ -609,6 +612,21 @@ tangents}.rs`, cross-checked against an inkvec build): the description length
   covered pixels must clear the mixture tolerance by more than the standard error of
   their residuals — compression ringing tints an outline's rim unevenly, so its mean
   can stray past the tolerance by less than its own uncertainty.
+- **Robert S. Boyer & J Strother Moore, “MJRTY — A Fast Majority Vote Algorithm”,
+  in _Automated Reasoning: Essays in Honor of Woody Bledsoe_, Kluwer, 1991 (first
+  circulated 1981).** One pass finds the only value that can hold more than half of
+  a sequence, a second counts it: how the region-growing segmentation reads the one
+  color most flat pixels of a fill carry (`packages/raster/src/segment.ts`,
+  `paintLeadColors`).
+- **Frédéric Chazal, Leonidas J. Guibas, Steve Y. Oudot & Primoz Skraba,
+  “Persistence-Based Clustering in Riemannian Manifolds”, _Journal of the ACM_
+  60(6), 2013 (ToMATo).** Mode-seeking on a neighborhood graph: points are taken
+  from the densest down, each joins the peak of its densest neighbor, and two
+  peaks merge where the density at which they meet is close to the lower one's.
+  The region-growing segmentation reads the tones of a marker's exact colors that
+  way (`packages/raster/src/segment.ts`, `toneModes`), with a valley under a tenth
+  of the lower peak in place of the paper's absolute persistence, and reads the
+  marker's fills off the tones.
 - **Joe H. Ward Jr., “Hierarchical Grouping to Optimize an Objective Function”,
   _Journal of the American Statistical Association_ 58(301), 1963.** Minimum-
   variance agglomeration: the pair whose union adds the least total squared
@@ -617,7 +635,7 @@ tangents}.rs`, cross-checked against an inkvec build): the description length
   until the color budget is met, so the budget's damage lands on the smallest,
   closest regions; under `keepVisibleColors` it stops at the first fold that
   would join two non-speck regions ≥ 10 ΔE₀₀ apart, once the count is within
-  twice the budget.
+  twice the budget, or within 64 for a budget of 24 and more.
 - **Azriel Rosenfeld, “Digital Straight Line Segments”, _IEEE Transactions on
   Computers_ C-23(12), 1974.** The digitization of a straight line is an
   8-connected arc: at a slope under 45° it steps to the next row across a
@@ -761,10 +779,11 @@ tangents}.rs`, cross-checked against an inkvec build): the description length
   the sRGB blend inversion, from `crates/inkvec-trace/src/coverage.rs`), the
   interior palette read (`interiorPaletteColors`), the CIEDE2000 “same ink”
   merge floor (`quantize.ts`, its `SAME_INK_DE00`), the mixture-label
-  absorption pass, and the seam return and blend-band dissolve after region
-  growing (`packages/raster/src/mixture.ts`) — its ink-idea test
-  (`crates/inkvec-trace/src/color.rs`): a label whose pixels are coverage
-  blends of its two neighbors, and which fills little interior, is not an ink —
+  absorption pass, and the seam return, blend-band dissolve and settling of soft
+  edges after region growing (`packages/raster/src/{mixture,settle}.ts`) — its
+  ink-idea test (`crates/inkvec-trace/src/color.rs`): a label whose pixels are
+  coverage blends of its two neighbors, and which fills little interior, is not an
+  ink —
   and the treatment of an ink as color plus opacity: a flat translucent region
   (a shadow, glass, steam) is emitted as a face with a `fill-opacity`, its ink
   recovered by inverting the over-white composite the working image carries —

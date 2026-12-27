@@ -63,6 +63,28 @@ describe('layerField', () => {
     for (let x = 5; x < 11; x++) expect(island.at(x, 4)).toBe(base.at(x, 4))
   })
 
+  it('tells a blend of the two colors a rim pixel is read between from another color', () => {
+    const src = scene()
+    const paint = (x: number, y: number, rgb: [number, number, number]): void =>
+      src.pixels.set(rgb, (y * W + x) * 4)
+    // A fifth of the way to blue, then off that mix by 30 levels and by 70.
+    paint(5, 4, [184, 54, 78])
+    paint(5, 5, [184, 84, 78])
+    paint(5, 6, [184, 124, 78])
+    const field = layerField({ width: W, height: H, ...src, label: -1 })
+    const read = (y: number): boolean => field.blends!(5, y, 7, y)
+    expect([4, 5, 6].map(read)).toEqual([true, true, false])
+    expect(field.along!(5, 4, 7, 4)).toBeCloseTo(-0.3, 2)
+    // A pixel with no neighbor across the mask is read between no two colors.
+    expect(field.blends!(5, 4, 4, 4)).toBe(false)
+    // Between two colors 40 levels apart, 10 off is still their blend, 25 is not.
+    const near = Uint8Array.from([100, 100, 100, 140, 100, 100])
+    paint(5, 4, [110, 110, 100])
+    paint(5, 5, [110, 125, 100])
+    const pale = layerField({ width: W, height: H, ...src, paletteRgb: near, label: -1 })
+    expect([4, 5].map((y) => pale.blends!(5, y, 7, y))).toEqual([true, false])
+  })
+
   it('reads the exterior edge from the transparency coverage', () => {
     const src = scene()
     // Rows 0–1 are clear, row 2 is a quarter covered, the rest is solid.
@@ -160,6 +182,27 @@ describe('layerField', () => {
     const field = layerField({ width: W, height: H, ...src, paletteRgb: same, label: -1 })
     expect(field.at(7, 5)).toBe(-0.5)
     expect(field.at(8, 5)).toBe(0.5)
+  })
+
+  it('reports an edge over a label painted more than one layer below as underlaid', () => {
+    const src = scene()
+    // Red paints at position 0; the blue layer at position 2 has a layer
+    // (position 1) painted between them, at position 1 none.
+    const position = new Int32Array([0, 2])
+    const field = layerField({ width: W, height: H, ...src, label: -1, position, layer: 2 })
+    expect(field.underlaid?.(7, 5)).toBe(true)
+    expect(field.underlaid?.(8, 5)).toBe(false)
+    const next = layerField({
+      width: W,
+      height: H,
+      ...src,
+      label: -1,
+      position: new Int32Array([0, 1]),
+      layer: 1,
+    })
+    expect(next.underlaid?.(7, 5)).toBe(false)
+    // An island carries no stacking: nothing is set back beneath it.
+    expect(layerField({ width: W, height: H, ...src, label: 1 }).underlaid?.(7, 5)).toBe(false)
   })
 
   it('is deterministic', () => {

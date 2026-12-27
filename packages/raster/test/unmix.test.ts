@@ -67,3 +67,52 @@ describe('unmixThinInks — the rim of a field along an outline', () => {
     expect(res.unmixed[2]).toBe(1)
   })
 })
+
+describe('unmixThinInks — a line between two fields, near the color of one', () => {
+  const BRICK = [150, 70, 60]
+  const CREAM = [240, 220, 200]
+  const NAVY = [40, 60, 90]
+  /**
+   * A brick field (region 0) beside a cream one (region 1), and between them a
+   * line two pixels wide (region 2) in a navy that lies 0.21 from the brick in
+   * Oklab and covers three quarters of each of its pixels. In the brick lies an
+   * area eight pixels wide and `rows` high painted `solid` (region 3), with a flat
+   * core or without. Whether the line takes its ink, each pixel drawn `scale`
+   * times as wide and high.
+   */
+  function takesInk(rows: number, solid = NAVY, { core = true, scale = 1 } = {}): boolean {
+    const [w, h] = [48 * scale, 24 * scale]
+    const rgba = new Uint8ClampedArray(w * h * 4)
+    const region = new Int32Array(w * h)
+    const colors: number[][][] = [[], [], [], []]
+    for (let Y = 0; Y < h; Y++) {
+      for (let X = 0; X < w; X++) {
+        const [x, y] = [Math.floor(X / scale), Math.floor(Y / scale)]
+        const inSolid = x >= 4 && x < 12 && y >= 4 && y < 4 + rows
+        const r = inSolid ? 3 : x < 23 ? 0 : x > 24 ? 1 : 2
+        const side = x < 24 ? BRICK : CREAM
+        const line = side.map((v, k) => Math.round(v * 0.25 + NAVY[k] * 0.75))
+        const c = [side, side, line, solid][r]
+        region[Y * w + X] = r
+        rgba.set([...c, 255], (Y * w + X) * 4)
+        colors[r].push([...c])
+      }
+    }
+    const mean = (r: number, k: number): number =>
+      colors[r].reduce((t, c) => t + c[k], 0) / (colors[r].length * 255)
+    const lab = colors.map((_, r) => rgbToOklab(mean(r, 0), mean(r, 1), mean(r, 2)))
+    const [mL, mA, mB] = [0, 1, 2].map((k) => Float64Array.from(lab, (c) => c[k]))
+    const size = Float64Array.from(colors, (c) => c.length)
+    const coreless = new Uint8Array([0, 0, 1, core ? 0 : 1])
+    const { unmixed } = unmixThinInks(rgba, region, w, h, 4, coreless, size, mL, mA, mB, scale)
+    return unmixed[2] === 1
+  }
+
+  it.each([1, 2])('takes its ink where the image fills an area with it (%i×)', (scale) => {
+    expect(takesInk(8, NAVY, { scale })).toBe(true)
+    // An area of 56 pixels is no such fill, nor is one in a lighter blue, or one without a core.
+    expect(takesInk(7, NAVY, { scale })).toBe(false)
+    expect(takesInk(8, [60, 90, 130], { scale })).toBe(false)
+    expect(takesInk(8, NAVY, { core: false, scale })).toBe(false)
+  })
+})

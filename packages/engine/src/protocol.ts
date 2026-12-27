@@ -160,8 +160,8 @@ export interface HelperImageMessage {
  * lifted island pixels already folded into their surround — and `order` is the
  * base layers' paint order (layer index ⇒ label). The island layers follow the
  * base layers, one per entry of `islandLabels`, each covering exactly the pixel
- * indices in its run of `islandPixels`. A helper rebuilds any layer's union
- * flood mask from this alone, so layers are independent units.
+ * indices in its run of `islandPixels`. A helper fills any layer's sheet from this
+ * alone, so layers are independent units.
  */
 export interface HelperStackMessage {
   type: 'helper-stack'
@@ -180,6 +180,9 @@ export interface HelperStackMessage {
   islandPixels: ArrayBuffer
   /** Int32 run boundaries into `islandPixels` (`islandLabels` length + 1), transferred. */
   islandOffsets: ArrayBuffer
+  /** How far the sheets run on beneath each other (`SheetReach`). */
+  scale: number
+  whole: boolean
   turnPolicy: TurnPolicy
   /** Speck floor: boundaries enclosing fewer pixels are dropped. */
   minArea: number
@@ -302,8 +305,8 @@ export interface HelperBandBatchMessage {
 /**
  * A unit of parallel work:
  *
- * - `trace-layers` — stacked layering: build the layer's union flood mask from
- *   the cached plan, decompose it, curve-fit and serialize its shapes.
+ * - `trace-layers` — stacked layering: fill the layer's sheet from the cached
+ *   plan, decompose it, curve-fit and serialize its shapes.
  * - `trace-rings` — one ring of the bw mask: run its polygon and curve stages.
  *   No serialization — a bw shape is an outer ring plus the holes under it, and
  *   one ink silhouette routinely holds most of the rings in the image, so the

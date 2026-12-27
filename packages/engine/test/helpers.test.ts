@@ -37,6 +37,26 @@ function scene(): RasterImage {
   return img
 }
 
+/**
+ * A letter's fill with a rim along its left end and dark lines drawn across the
+ * fill from the rim. The lines lie on the fill and only touch the rim, whose
+ * sheet stops a few source pixels beneath their tips, or runs on under them to
+ * their far ends where each color is a sheet to produce.
+ */
+function letter(): RasterImage {
+  const img = createRaster(72, 72)
+  fillRaster(img, 250, 248, 240)
+  for (let y = 10; y < 62; y++) {
+    for (let x = 6; x < 66; x++) {
+      const row = (y - 10) % 17
+      if (x < 24) setPixel(img, x, y, 240, 200, 60)
+      else if (row >= 8 && row < 12) setPixel(img, x, y, 20, 20, 30)
+      else setPixel(img, x, y, 150, 150, 160)
+    }
+  }
+  return img
+}
+
 /** A vertical ramp, so gradient detection has a real band run to merge. */
 function ramp(): RasterImage {
   const img = createRaster(64, 64)
@@ -149,6 +169,16 @@ const MODES: Mode[] = [
     name: 'color stacked, grouped',
     image: scene,
     patch: { mode: 'color', paletteSize: 6, groupByColor: true },
+  },
+  {
+    name: 'color stacked, sheets cut short, supersampled',
+    image: letter,
+    patch: { mode: 'color', paletteSize: 4, supersample: 2 },
+  },
+  {
+    name: 'color stacked, whole sheets',
+    image: letter,
+    patch: { mode: 'color', paletteSize: 4, groupByColor: true },
   },
   {
     name: 'color stacked, unoptimized',

@@ -292,13 +292,26 @@ export function returnSeamPixels(
 // A thin band of blend colors (a region grown along a soft edge) handed back to the two regions it runs
 // between: a 4-connected region component of mean width ≤ 6 px whose two chief neighbors A and B hold 70 %
 // of its border (the lesser a quarter of that), whose mean color lies inside the A–B sRGB blend segment
-// (within 20 levels) and whose pixels are blends too (70 % within a fifth of the A–B distance — a
-// compressed edge smears its chroma). A hair (nowhere 3 px thick) goes on that; a thicker band must also
+// (within 20 levels, or 14 % of the A–B distance) and whose pixels are blends too, the ends of the ramp
+// included (70 % within 12 levels, or a fifth of the A–B distance — a compressed edge smears its chroma
+// by as much as the contrast across it). A hair (nowhere 3 px thick) goes on that; a thicker band must also
 // spread its coverage like a ramp (P80 − P20 ≥ 0.2) and hold no flat core (`gradient` < `flatThreshold`
-// on ≤ 5 % of it), so a stroke in an intermediate color stays. Each pixel goes to A where its coverage
-// of A is ≥ ½, else to B; two passes. Mutates `labels`; returns the pixels moved. segmentRegions runs it
-// last, with its own gradient and flat threshold. `scale` (default 1): working pixels per source pixel —
-// the width and the hair test are read in source pixels.
+// on ≤ 5 % of it), so a stroke in an intermediate color stays. Either must be as steep as a soft edge: the
+// median change of its coverage per pixel, where neither color is over ¾, ≥ 0.4 of `slope`, the usual one
+// of the image's edges (default Infinity: not known, no such test). Where under half its pixels lie there, a
+// line may hold a color near A's or B's between two such rims: the change per pixel over 4t(1 − t), t the
+// coverage (up to 0.95 of either color), must then reach 0.6 of `slope` on three quarters of the band too;
+// a pixel over 24 levels beyond a color, or as far from it and darker in every channel (within 8 levels),
+// is level: ink darker than a dark fill.
+// Each pixel goes to A where its coverage
+// of A is ≥ ½, else to B; two passes. A thin hair bordered only by one lighter field and by darker
+// outlines (each ≤ a quarter of its border) whose outline contacts span half its extent and whose
+// darkest pixel reaches 0.9 of an outline's lightness against the field is a stroke of that outline's
+// ink: its pixels go to the outline it meets most among those it reaches (a pixel along another
+// outline to that outline or the field by its coverage), unless its label also paints a component
+// that is no such stroke. Mutates `labels`; returns the pixels moved. segmentRegions runs it after
+// returnSeamPixels, with its own gradient and flat threshold. `scale` (default 1): working pixels per
+// source pixel — the width and the hair test are read in source pixels.
 export function dissolveBlendBands(
   image: RasterImage,
   labels: LabelMap,
@@ -306,6 +319,7 @@ export function dissolveBlendBands(
   gradient: Float32Array, // per-pixel gradient magnitude, w*h
   flatThreshold: number,
   scale?: number,
+  slope?: number,
 ): number
 
 // convert.ts
@@ -372,7 +386,7 @@ export interface SegmentOptions {
   mergeSizeBias?: number // 0..1; >0 = size-aware merge (SRM): tolerance shrinks as regions grow, keeping close-but-distinct large colors apart; 0/absent = byte-identical to mergeThreshold
   minRegionArea?: number // regions below this (px) fold into their most similar neighbor; default 16
   maxRegions?: number // cap: fold pairs by least added squared color error (Ward) until met; 0 = none
-  keepVisibleColors?: boolean // the cap stops at the first (cheapest) fold of a pair ≥ 10 ΔE00 apart, neither a speck (< 16 source px), once at most 2 × maxRegions (≤ 64) remain; the count may stay above maxRegions. Off = hard cap (default)
+  keepVisibleColors?: boolean // the cap stops at the first (cheapest) fold of a pair ≥ 10 ΔE00 apart, or of two clean fills ≥ `flatThreshold` apart, neither a speck (< 16 source px), once at most 2 × maxRegions remain, or 64 for a budget of 24 and more (never over 64); the count may stay above maxRegions. Off = hard cap (default)
   mask?: BinaryMask | null // only in-mask pixels segmented; others get -1
   scale?: number // working pixels per source pixel (supersampling, default 1): gradient read a source pixel apart; sizes/widths in source pixels
 }
@@ -425,6 +439,42 @@ export function fitRegionGradients(
 - Oklab gradient = max ΔE to any 4-neighbor (`scale` pixels away on an enlarged
   image). Markers are 4-connected components of in-mask pixels with gradient <
   `flatThreshold`, each seeded with its mean.
+- A marker that holds two fills of the drawing is split into them. Two fills
+  under twice `flatThreshold` apart can meet across an anti-aliased boundary
+  whose every step stays under the threshold, and seed one marker. A fill is a
+  tone of the marker's exact pixels (gradient 0), of at least 64 source pixels
+  and `flatThreshold` from the marker's other fills. The tones are the peaks of
+  the exact colors' density (`toneModes`; ToMATo, Chazal et al. 2013): colors
+  within half `flatThreshold` of each other join, two peaks staying apart where
+  the valley between them holds under a tenth of the lower one, so a gradient's
+  bands are one tone and the shades compression leaves around two fills do not
+  bridge them. Where the fills hold at least half the marker and meet across at
+  most 3 source pixels (along rows and columns, between an exact pixel of one
+  fill and the next exact pixel, of another, the pixels between a quarter and
+  three quarters of the way from the one color to the other; the median, the
+  upper of the two middle ones of an even count; pixels no marker holds, as those
+  of a hard edge, are crossed, but the way over them counts only where it is as
+  narrow by that measure and meets no third color, and never over masked-out
+  ones), each fill's pixels (within half
+  `flatThreshold` of it) become markers by 4-connected component, a component
+  with no exact pixel left out, and the marker's other pixels go to the flood —
+  and to the rescue before it where they form a piece under 64 source pixels. A
+  marker of more than 512 exact colors is continuous tone and is not read; 255
+  fills are numbered in one marker. The evidence is exact pixels: a fill that
+  holds no 64 of them stays fused — a band under 4 to 6 pixels wide or a disc
+  under 12 to 14 across on a clean render, under about 8 and 26 on a JPEG of
+  quality 60 to 85 (24 and 30 to 36 with an outline around it) — and so do two
+  hues of a copy whose color, stored at half resolution, turns over 4 to 8
+  pixels.
+  With `keepVisibleColors`, the cap counts
+  `maxRegions` plus the colors the split markers hold beyond one each once the
+  merge is done (the regions their fills ended up in, less one per set of
+  regions that markers tie together), within the same ceiling as the cap's
+  (below): fills the merge joined again add nothing, and fills
+  two markers share add one. Past that bound the cap folds by cost alone, as
+  without a split: a split marker's extra color can then cost a small feature
+  its own, and split fills, close colors, fold when theirs is the cheapest fold
+  left with the count within the bound and above the budget.
 - A priority flood (binary min-heap keyed by Oklab distance to the claiming
   marker's mean; ties by pixel index) grows markers over the remaining
   edge/ramp pixels — an anti-aliased ramp splits between its two neighbors, so
@@ -440,10 +490,11 @@ export function fitRegionGradients(
   error (the RMS spread of the most covered quarter's own residuals over √n) where
   the median pixel's coverage by the ink is under ½, the region mostly its field's
   rim — and it stands ≥ 0.25 Oklab from each side it runs along (0.125 within one
-  field); otherwise its mean over every pixel. A thin region whose pixels are
-  blends of two sides of different colors, centered inside the chord between them
-  and spread across it, is a marker seeded inside a ramp: its pixels are flooded
-  again from the regions around it.
+  field, or for an ink the image fills an area with: a region whose core speaks for
+  it, ≥ 64 source pixels, within 0.06 Oklab); otherwise its mean over every pixel. A
+  thin region whose pixels are blends of two sides of different colors, centered
+  inside the chord between them and spread across it, is a marker seeded inside a
+  ramp: its pixels are flooded again from the regions around it.
 - A region-adjacency-graph merge folds adjacent pairs under `mergeThreshold` and
   regions under `minRegionArea` (closest first) — a pair judged on its means over
   every pixel, rims included, except that an unmixed ink stands for its region
@@ -456,32 +507,111 @@ export function fitRegionGradients(
   borders keeps the round's distance — then consolidates non-adjacent
   near-duplicates globally (means within the merge's near-duplicate floor in Oklab,
   or rendered colors under 1.5 ΔE00 — Oklab spreads the darkest values, so a
-  dithered black and a flat one are one color); `maxRegions` caps the count — pairs fold by least
+  dithered black and a flat one are one color), each joining the nearest color it
+  matches; `maxRegions` caps the count — pairs fold by least
   added squared color error (Ward 1963: |A|·|B|/(|A|+|B|)·ΔE²) until it is met,
   so a budget spends its damage on the smallest, closest regions first; with
   `keepVisibleColors` the cap stops at the first fold that would join a pair
-  ≥ 10 ΔE00 apart, neither a speck (< 16 source pixels), once the count is
-  within twice the budget (and 64), and the count stays above it — its folds a
-  prefix of the hard cap's (the engine sets it from `autoPaletteSize` on stacked
-  layers not grouped by color; grouped, cutout and nested output keep the hard
-  cap). With
+  ≥ 10 ΔE00 apart, or two clean fills (below) at least `flatThreshold` apart,
+  neither a speck (< 16 source pixels), once the count is
+  within twice the budget and 64 — or within 64 for a budget of 24 and more,
+  the illustration profile's `paletteSize`, which the recommender gives rich
+  color whatever the drawing holds — and the count stays above the budget: its
+  folds a prefix of the hard cap's (the engine sets it from `autoPaletteSize` on
+  stacked layers not grouped by color; grouped, cutout and nested output keep
+  the hard cap). With
   `mergeSizeBias > 0` the adjacency threshold is size-aware (SRM; Nock & Nielsen 2004) — it decays toward a near-duplicate floor as regions grow, so large
   close-but-distinct colors stay apart while small regions still fold — unless the
   smaller is a rare ink: a region the size term alone could fold whose own pixels
   (within 0.05 sRGB of its color) no mixture of the regions around them explains
   (≥ max(8, 8/16384 of the image) source pixels with a residual over 0.025 sRGB to the
   nearest two- or three-color mixture of the 4 most frequent regions within two pixels,
-  and not their resampling overshoot) stays apart from a neighbor whose color is
-  ≥ 1.5 ΔE00 from the mean of those voting pixels (`represent.ts`; Aksoy et al. 2017)
-  — or, when its votes reach only half its own pixels (a claw on a large image), from
-  a neighbor ≥ 10 ΔE00 from that mean —
-  and joins a non-adjacent region of that same ink. A pupil or a star a few pixels
-  across keeps its color.
+  those within 0.05 sRGB of its own color left out, and not their resampling
+  overshoot) stays apart from a neighbor whose color is ≥ 1.5 ΔE00 from the mean of
+  those voting pixels (`represent.ts`; Aksoy et al. 2017) — or, when its votes reach
+  only half its own pixels (a claw on a large image), from a neighbor ≥ 10 ΔE00 from
+  that mean —
+  and, where no flat core speaks for it, joins a non-adjacent region of that same
+  ink. A pupil or a star a few pixels across keeps its color. A union hands the
+  votes of the region it drops to the one it keeps when that one has none, or
+  only the weaker kind, so a region can carry the votes of a fragment it took in.
+- With `mergeSizeBias > 0`, two clean fills are judged on the means of their flat
+  cores alone, whatever their sizes: they merge under 0.015 Oklab (the smaller
+  of that and the near-duplicate floor), are consolidated under that or 1 ΔE00,
+  and neither one, nor any region with 64 source pixels of flat core, is taken in on
+  the distance its round began with. A clean fill is a
+  region whose flat core speaks for it and holds at least 64 source pixels and a
+  quarter of itself in exact pixels, all of a split marker's fill counting as
+  exact:
+  compression leaves such pixels where a block of a fill holds nothing else, and
+  moves the mean of that block by half a quantization step at most.
 - After the merge, a seam a third region captured goes back to the two regions
   it separates (`returnSeamPixels`), and a thin band of blend colors grown along
-  a soft edge dissolves into the two it runs between (`dissolveBlendBands`); a
-  region those passes empty is dropped and the labels renumbered in order, so
-  they stay compact.
+  a soft edge dissolves into the two it runs between where it is ≥ 0.4 times as
+  steep as the image's edges between two regions usually are (the median change of
+  the two colors' shares per pixel, where neither is over ¾) and no line of a color
+  near one side's (level on a quarter of its pixels), while a hair running
+  across one field from outline to outline goes to the outline whose ink it is
+  (`dissolveBlendBands`).
+- Then each pixel of a soft edge, off any flat core, goes to a color that covers it
+  (`settle.ts`), in six steps:
+  - A line goes back to its ink from the regions that hold it: a connected set of
+    pixels nearer to a color of the image than to any color within 2 source pixels
+    of them, darker than each of those by ≥ 0.125 Oklab lightness, without a flat
+    core and with ≥ 8 source pixels at most half as far from the ink as from any of
+    them. A color around them within 40 levels of the ink counts as the ink, and a
+    fill's own color taken at most twice as far past itself as the image's edges
+    usually take theirs, as sharpening does, shows no ink — read at the border or
+    a source pixel from it, where it goes farther, and not where the next pixel in
+    holds it, as a line does. The soft pixels next to the line, up to 2 source
+    pixels from it, leave the region with it where a blend of the ink and another
+    color explains them twice as well as any blend of the region's own.
+  - The pixels of an edge between two regions go back from a third that holds
+    them: all of a thin piece without a flat core of which they are 80 % and which
+    is as steep as a band that dissolves (thin: at most 15 % of
+    its pixels have only their own region within a source pixel), its other pixels
+    to the nearer in color of the two that the nearest of them lies between; or a
+    cluster where the third is ≤ 2 source pixels wide, touching the side it goes
+    to, from which the third goes on in one place at most — or in several, along
+    ≥ 24 source pixels of an edge ≥ 0.8 times as steep. A pixel of the cluster is the
+    third's own rim, and stays, unless a blend of the two explains it twice as well
+    as one of the third and either; a third in a blend of the two, clear of both,
+    has no such rim.
+  - A piece without a flat core (mean width ≤ 6 source pixels) that goes on from a
+    region without running beside it, 80 % of its pixels blends of that region's ink
+    and the fields beside them and their mean too, goes back to it: as far as the
+    ink covers half of it where it thins out along one strand, as do the pixels the
+    ink covers half of, and the ink covers ¼ of it on average; whole where it is
+    thin as above, the ink covers ¾ of it all along and is a line there (mean width
+    ≤ 12 source pixels, three times the piece's area).
+  - A pixel with three regions within a source pixel of it goes to the one that
+    covers most of it, read as the nearest blend of three colors (within 40 levels).
+  - A pixel on the border of two goes to the other where that covers more than half
+    of it, up to 2 source pixels deep, except on a stretch under 0.25 times as steep
+    as the image's edges usually are. An island in one region that had
+    `minRegionArea` pixels and would be left with fewer keeps them all.
+  - The border of two fills ≤ 40 levels apart runs where the mean color within 3
+    source pixels crosses halfway between them, moving only pixels whose color the
+    noise of the fills' flat pixels can have taken that far: a drawing without
+    noise keeps its borders, and a thin line near the color of a fill.
+
+  A pixel is a blend of two colors within 12 levels of the segment between them,
+  or within a fifth of their distance where compression smeared the image's edges:
+  where more than half of the soft pixels between two regions ≥ 40 levels apart lie
+  off their blends by over 1 % of that distance.
+
+- A region those steps empty is dropped and the labels renumbered in order, so they
+  stay compact. Last, the colors. A region without a speaking flat core is painted
+  the mean of its inside, the pixels over a source pixel from any other region, free
+  of the blends along its border (`paintInsideColors`): where the inside is as large
+  as a speaking flat core (4 source pixels, a twentieth of the region) and no nearer
+  to the colors around the region than its own color is — that of small text or
+  hatching is the ground between the strokes. Over an unmixed ink it takes a third
+  of the region, and may be up to 0.03 Oklab nearer. A region more than half of
+  whose flat pixels carry one color, 64 source pixels of it or more, is painted that
+  color where it is under 1.5 ΔE00 from its own (`paintLeadColors`; Boyer & Moore
+  1981): a mean takes in the slight shades of a fill. Regions painted one color end
+  up one label.
 - On an image enlarged `scale` times (supersampling), every size and width is
   read in source pixels — a flat core's minimum, the size-aware merge bound,
   the rescue's reach and rim allowance, a seam run, a blend band — so an
@@ -571,7 +701,8 @@ export function findEnclosedComponents(labels: LabelMap): EnclosedComponent[]
 
 // edges.ts — 1 where the L1 RGB difference to any 4-neighbor is ≥ threshold
 // (0..765). Brackets both sides of an anti-aliased boundary; feeds quantize's
-// sampleMask so rim mixtures stay out of the palette. Deterministic.
+// sampleMask so rim mixtures stay out of the palette (not in pixel curve mode,
+// whose pixels are nearly all edges and none of them a rim). Deterministic.
 export function detectEdges(image: RasterImage, threshold: number, step?: number): BinaryMask // neighbors `step` px apart (default 1; a source pixel of an enlarged image)
 
 // morphology.ts — remove 8-connected foreground specks < minArea AND fill 4-connected
@@ -843,7 +974,14 @@ export function closedPathToCommands(
 // lattice at its own σ, from 0.5 to 1; `refined` is whether `geom` was snapped to a sub-pixel field;
 // `extent` is the field's longer side (px, 0 when unknown) for the fitter's description-length weight
 // λ; `coverage` is the observed coverage around a refined ring at most 64 px across, which a
-// whole-ring circle or ellipse must render no worse than the fitted outline it replaces.
+// whole-ring circle or ellipse must render no worse than the fitted outline it replaces; `tips` is the
+// observed coverage of a refined ring of any size over a window around each stub a sharp tip may have
+// left between two neighboring polygon vertices (at most 3.5 source px apart, turning 45° as one), by
+// the stub's first vertex: such a stub collapses into one tip unless its two corners render that window
+// closer by 0.1 px² (absolute difference, by source pixel) — past the geometric smoothing range, on a
+// ring with only two corners, only where the tip renders it closer by as much; `hidden` is 1 for each ring point a
+// `setback` moved, 0 for the others: a stub collapses into a tip only between two edges that show and
+// that meet near it, and only where the way to the tip crosses no other part of the ring.
 export interface RingFit {
   polygon: FlatPoints
   geom: FlatPoints
@@ -852,11 +990,20 @@ export interface RingFit {
   refined: boolean
   extent: number
   coverage?: CoveragePatch
+  tips?: TipCoverage[]
+  hidden?: Uint8Array
+}
+export interface TipCoverage {
+  vertex: number // the stub runs from this polygon vertex to the next
+  notch: boolean // whether it cuts off a notch in what the ring encloses, not a tip of it
+  patch: CoveragePatch
 }
 // The field read as the coverage of what a ring encloses (its sign taken from the ring's own edges, so a
 // hole's patch is the hole's coverage), over the ring's lattice box plus 2 px: `data[(y − y0)·w + x − x0]`
 // in [0, 1]; `weight` is 1 within 1.5 px of a sample the field moved off the lattice (a measured edge) and
-// 0 elsewhere.
+// 0 elsewhere. A pixel the field fills in (`uncertainty` NaN) up to 3 px from one it measured is read
+// `along` that one's two colors, where it `blends` them and lies no further from the filled-in value than
+// the pixel before it on the way out.
 export interface CoveragePatch {
   x0: number
   y0: number
@@ -872,13 +1019,22 @@ export interface CoveragePatch {
 // refined ring whichever is less (the caller then emits the exact lattice ring). Depends on the
 // ring, the field and the set-back only — never on smoothing, curve optimization or the corner
 // threshold — so a caller may compute it once and re-fit it many times.
+// With a field, whose size is the image's, an edge of the polygon that runs along a side of the image
+// beside pixels covered whole (coverage 0.95 or more, or as much as the pixel inside where that is less)
+// lies on that side, and a vertex on it stays on it. A side of the shape that meets such an edge runs
+// straight to it: a last short edge from its line to the lattice point there is left out where the ring's
+// points along it lie on that line (0.25 px, or half a pixel's width across the line for one still on the
+// lattice) and the line meets the border within 1 px of that point — unless it starts at the ring's first
+// vertex or only three vertices would be left with it. `geom` meets the border where the polygon does.
 // `setback` (per ring point, with a field; see refineRingToField) sets an edge hidden under a sheet
 // painted above it back beneath the sheet; such a point is fitted no tighter than a lattice point and
-// stays out of the coverage patch.
+// stays out of the coverage patches. `scale` (working pixels per source pixel the ring will be fitted
+// at, 1 when absent) sizes the tip windows.
 export function ringPolygon(
   ring: FlatPoints,
   field?: GrayImage | SignedField,
   setback?: ArrayLike<number>,
+  scale?: number,
 ): RingFit | null
 // Move each lattice boundary point onto the field's coverage = ½ level set by a search along the local
 // normal (inkvec `refine_subpixel`), a clean step inverted through the exact half-plane coverage of a
@@ -893,7 +1049,15 @@ export function ringPolygon(
 // ring point with such a field, is the point's positional uncertainty from those two pixels (their
 // coverage noise over the coverage step between them, in quadrature with a 0.05 px model error,
 // ≤ 2 px; a refused point's adds its distance to the ½ level the ramp extrapolates to, ≤ 1 px, the
-// search's reach), `NaN` where they are not both measured. Returns a new array, parallel to `ring`.
+// search's reach), `NaN` where they are not both measured; a point left in place whose probes read
+// partial coverage but none across ½ (or cross it only through filled-in values that `along` reads on
+// the same side) is given at least ½ px, and the reach, 1 px, inside an edge of the optimal polygon in a
+// run of up to three such points between two neighbours moved at σ < ½ px, or of up to seven where the
+// next such point beyond each neighbour lies within ½ px of the line through the two; a neighbour moved
+// with a `NaN` σ counts where it lies within ½ px of the line through the nearest points moved at
+// σ < ½ px on either side, and is then given their larger σ (or its distance from their line, if
+// larger). Those two wider runs are not held where the field's `underlaid` reports the pixel outside the
+// point. Returns a new array, parallel to `ring`.
 export function refineRingToField(
   ring: FlatPoints,
   field: GrayImage | SignedField,
@@ -906,13 +1070,18 @@ export function refineRingToField(
 // coverage noise of a value (image noise over the contrast of the colors it was unmixed between),
 // `NaN` for a value the field fills in rather than reads from the image; `along(x, y, rx, ry)`, where
 // present, reads pixel (x, y) between the two colors the field reads pixel (rx, ry) between (`NaN`
-// where (rx, ry) is not read from the image).
+// where (rx, ry) is not read from the image); `blends(x, y, rx, ry)`, where present, tells whether pixel
+// (x, y) is a blend of those two colors; `underlaid(x, y)`, where present, tells whether pixel
+// (x, y), outside the boundary, holds a label painted more than one stacked layer below the one inside,
+// so a layer painted between them may run its own edge beneath this one, set back from the lattice.
 export interface SignedField {
   width: number
   height: number
   at(x: number, y: number): number
   uncertainty?(x: number, y: number): number
   along?(x: number, y: number, rx: number, ry: number): number
+  blends?(x: number, y: number, rx: number, ry: number): boolean
+  underlaid?(x: number, y: number): boolean
 }
 // Sub-pixel boundary field of one stacked layer, in [-0.5, 0.5] (positive inside `mask`): a color edge
 // reads the pixel's coverage by the label across the mask (`coverageOf`, the pair taken from its first
@@ -923,7 +1092,12 @@ export interface SignedField {
 // base layer: each inside pixel's own). Its `uncertainty` is the image noise (Immerkær's Laplacian
 // estimate of the working image's luma) over the contrast of the projected pair, the noise alone for
 // an alpha reading, and `NaN` for a pixel with no neighbour across the mask or two coincident colors;
-// its `along` reads any pixel between the pair a rim pixel is read between.
+// its `along` reads any pixel between the pair a rim pixel is read between, and its `blends` takes a pixel
+// for their blend within 12 sRGB levels, or a fifth of the pair's distance, of the line between the two.
+// With `position` (each
+// label's paint position among the stacked base layers, −1 none) and `layer` (this base layer's), its
+// `underlaid` is true at a pixel outside the mask whose label paints below `layer − 1`; without them
+// (an island) it is false.
 export interface LayerFieldSource {
   width: number
   height: number
@@ -933,6 +1107,8 @@ export interface LayerFieldSource {
   paletteRgb: Uint8Array // per-label RGB
   label: number
   alpha?: GrayImage // alphaCoverageField
+  position?: Int32Array // paint position per label among the base layers (−1 = none)
+  layer?: number // this base layer's paint position
 }
 export function layerField(src: LayerFieldSource): SignedField
 // Coverage of pixel `pi` (byte offset into RGBA) by palette color `ai` against `bi` (byte offsets):
@@ -1658,8 +1834,8 @@ export interface TraceChart {
 // the bw shapes' rings or its share of the cutout chain network ONCE per key, keeps its own
 // ring/polygon caches (so a warm curve tweak re-fits in the helper without shipping or recomputing
 // geometry), and answers job messages one unit at a time. The parallel unit is:
-//   trace-layers — one stacked layer: rebuild its union flood mask from the shared plan, decompose,
-//                  curve-fit and serialize its shapes. A layer whose color sits over an underlay
+//   trace-layers — one stacked layer: fill its sheet from the shared plan, decompose, curve-fit and
+//                  serialize its shapes. A layer whose color sits over an underlay
 //                  carries two paints, and its geometry is serialized once per paint (the base's
 //                  copy first), so a unit can return more serialized shapes than command runs.
 //   trace-rings  — one ring of the bw mask: its polygon and curve stages. A bw shape is an outer ring
@@ -1689,7 +1865,7 @@ export interface TraceChart {
 // event loop once per batch, so a cancel interleaves with a running job.
 //
 // MEMORY: each helper holds its own copy of what it is sent — the working image (4·w·h bytes, 45 MB
-// at 4096×2731), plus for stacked the label map (4·w·h) and its pixel buckets, for bw its share of
+// at 4096×2731), plus for stacked the label map and its pieces (about 17·w·h), for bw its share of
 // the rings and the coverage field (4·w·h), for cutout the Oklab buffer it derives (12·w·h), and
 // for the ink front end the band merge's image, labels, components and evidence (about 37·w·h) —
 // on top of its ring and polygon caches. Size the pool for the image, not only for the core count.
@@ -1884,12 +2060,41 @@ export function recommendSettings(
   rationale: string[] // English sentences (non-UI callers, tests)
   rationaleKeys: RationaleKey[] // same reasons as codes+params, for localization
 }
+// Pixel art traces with the pixel-art profile, on exact pixel boundaries. Two rules pick it. A
+// small canvas (128 × 128 at its own scale, before a nearest-neighbor enlargement of up to 8×:
+// `pixelScale`) in a hard palette: `pixelArtScore` ≥ 0.7, `pickPixelArt`. Or a canvas of any
+// size drawn on the pixel grid (`pixelGrid`): 3 to 192 colors, rims that are details rather
+// than anti-aliased blends (`gridRimColors`, `blendRimShare`), edges a pixel sharp
+// (`edgeWidth` ≤ 0.8, or ≤ 0.86 under paint shaded pixel by pixel: `meanRegionArea` ≤ 8,
+// `fineRegionShare` ≥ 0.3 and at most a quarter of the grid colors rim colors), color changes
+// between distinct shades (`softStepShare`) and paint in regions of a few pixels
+// (`meanRegionArea`, `fineRegionShare`): `pickPixelGrid`. The profile traces at full size,
+// every corner of a same-color region a point of a path, so both rules hold up to 400 000
+// corners (`pixelCorners`: the 2 × 2 windows of the whole canvas where an edge between two
+// colors turns or meets another, as many at any enlargement) and 4096² pixels; past either
+// the canvas takes the route it would otherwise, with the reason `pixelGridLarge`. The palette
+// is the canvas's own count (`pixelColors`, every pixel read): kept exactly up to 64
+// (`pixelExact`); past that a palette of 64 trained on every pixel, the closest shades sharing
+// an entry (`pixelPalette`). An aliased image in few colors with speckle that is not pixel art
+// (posterized to a few levels, dithered between the far entries of a small fixed palette) is
+// not told apart, and is traced as its pixels.
+// Scan routes, each with its reason codes. A drawing on toned paper (the analyzer's ground* and
+// mark* fields: one narrow tinted paper peak and a clearly darker mark; toneAxisResidual: every
+// color on the paper–ink line; midToneArea: mid-tones that stay thin) traces as illustration in
+// color: quantize to 8 entries, bilateral denoise with no blur, speck floor 4, smoothing 0.6, and
+// the palette folded (autoPaletteSize) when midToneShare reads it near two-tone (`pickTonedInk`,
+// `tonedInk`, `tonedTwoTone`). An achromatic line-art scan carrying gray tone on bright paper, or
+// an ink print whose solid blacks darken it while white paper and black ink still cover most of it,
+// traces as illustration in grayscale: 4 tones, speck floor 4 (`pickInkGrayscale`,
+// `inkGrayscale`). A printed color page scan on the photo route (busy edges, no exactly-flat pixel,
+// no smooth ramp) keeps the photo settings with speck floor 4 (`printScan`).
 // The geometry chain: color, grayscale or bw art on stacked layers not grouped by color, from an
-// undenoised intake (not the photo or pixel-art profile, not a tonal line-art scan), gets
-// geometry 'planar' — bw with no front end chosen (reason `planarBw`), a cartoon (segmentation
-// 'regions') whose longest side is at most 512 px with frontEnd 'ink' and gradients on (reason
-// `planarCartoon`; a larger cartoon stays classic), other art the same (reason
-// `planarInk`; past 640 × 640 traced pixels with `maxDimension` lowered to stay within them).
+// undenoised intake (not the photo or pixel-art profile, not a tonal line-art scan or a drawing on
+// toned paper), gets geometry 'planar' — bw with no front end chosen (reason `planarBw`), a
+// cartoon (segmentation 'regions') whose longest side is at most 512 px with frontEnd 'ink' and
+// gradients on (reason `planarCartoon`; a larger cartoon stays classic), other art the same
+// (reason `planarInk`; past 640 × 640 traced pixels with `maxDimension` lowered to stay within
+// them).
 // Black & white art traced at more than 640 × 640 pixels, centerline, cutout, nested and grouped
 // output keep the classic chain.
 export interface PaletteSuggestion {

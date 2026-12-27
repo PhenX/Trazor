@@ -18,6 +18,7 @@
  * of the chord), never on the chord geometry alone. Deterministic: integer
  * census and a fixed pixel order.
  */
+import { oklabLightness } from '@trazor/core'
 import type { LabelMap, RasterImage } from '@trazor/core'
 
 /**
@@ -31,7 +32,7 @@ const INTERIOR_MAX = 0.5
 const NEIGHBOR_COVERAGE = 0.7
 
 /** Max squared sRGB residual (byte distance²) of a pixel from the A–B segment to count it explained as a blend. */
-const RESID_MAX2 = 12 * 12
+export const RESID_MAX2 = 12 * 12
 
 /**
  * A pixel counts as a genuine interior blend only when its coverage weight sits
@@ -57,7 +58,7 @@ const MIN_CANDIDATE_PIXELS = 8
  * derivation as `@trazor/trace`'s `coverageOf`, here also returning the residual
  * the blend test needs. `t < 0` (colors coincide) reports no edge.
  */
-function project(
+export function project(
   pr: number,
   pg: number,
   pb: number,
@@ -83,6 +84,47 @@ function project(
   const eg = pg - qg
   const eb = pb - qb
   return { t, resid2: er * er + eg * eg + eb * eb }
+}
+
+/** Pixel `p` of `px` read as a blend of labels `a` and `b` ({@link project} on their colors). */
+export function blendOf(
+  px: Uint8ClampedArray,
+  p: number,
+  paletteRgb: Uint8Array,
+  a: number,
+  b: number,
+): { t: number; resid2: number } {
+  return project(
+    px[p * 4],
+    px[p * 4 + 1],
+    px[p * 4 + 2],
+    paletteRgb[a * 3],
+    paletteRgb[a * 3 + 1],
+    paletteRgb[a * 3 + 2],
+    paletteRgb[b * 3],
+    paletteRgb[b * 3 + 1],
+    paletteRgb[b * 3 + 2],
+  )
+}
+
+/** Label `c`'s own color read as a blend of labels `a` and `b`. */
+export function paletteBlend(
+  paletteRgb: Uint8Array,
+  c: number,
+  a: number,
+  b: number,
+): { t: number; resid2: number } {
+  return project(
+    paletteRgb[c * 3],
+    paletteRgb[c * 3 + 1],
+    paletteRgb[c * 3 + 2],
+    paletteRgb[a * 3],
+    paletteRgb[a * 3 + 1],
+    paletteRgb[a * 3 + 2],
+    paletteRgb[b * 3],
+    paletteRgb[b * 3 + 1],
+    paletteRgb[b * 3 + 2],
+  )
 }
 
 /**
@@ -187,20 +229,7 @@ export function absorbMixtureLabels(
   for (let i = 0; i < n; i++) {
     const l = data[i]
     if (l < 0 || l >= k || domA[l] < 0) continue
-    const a = domA[l]
-    const b = domB[l]
-    const p = i * 4
-    const { t, resid2 } = project(
-      px[p],
-      px[p + 1],
-      px[p + 2],
-      paletteRgb[a * 3],
-      paletteRgb[a * 3 + 1],
-      paletteRgb[a * 3 + 2],
-      paletteRgb[b * 3],
-      paletteRgb[b * 3 + 1],
-      paletteRgb[b * 3 + 2],
-    )
+    const { t, resid2 } = blendOf(px, i, paletteRgb, domA[l], domB[l])
     if (t < 0) continue
     if (resid2 <= RESID_MAX2 && t >= T_INTERIOR && t <= 1 - T_INTERIOR) explained[l]++
   }
@@ -220,21 +249,8 @@ export function absorbMixtureLabels(
   for (let i = 0; i < n; i++) {
     const l = data[i]
     if (l < 0 || l >= k || dissolve[l] === 0) continue
-    const a = domA[l]
-    const b = domB[l]
-    const p = i * 4
-    const { t } = project(
-      px[p],
-      px[p + 1],
-      px[p + 2],
-      paletteRgb[a * 3],
-      paletteRgb[a * 3 + 1],
-      paletteRgb[a * 3 + 2],
-      paletteRgb[b * 3],
-      paletteRgb[b * 3 + 1],
-      paletteRgb[b * 3 + 2],
-    )
-    data[i] = t >= 0.5 ? a : b
+    const { t } = blendOf(px, i, paletteRgb, domA[l], domB[l])
+    data[i] = t >= 0.5 ? domA[l] : domB[l]
   }
   return labels
 }
@@ -287,19 +303,9 @@ export function returnSeamPixels(
   const target = new Int32Array(n).fill(-1)
   const weight = new Float64Array(maxRun)
   /** Pixel `i`'s weight of `a` against `b` when it is a seam blend far from `c`, else −1. */
-  const blendOf = (i: number, a: number, b: number, c: number): number => {
+  const seamBlend = (i: number, a: number, b: number, c: number): number => {
     const p = i * 4
-    const { t, resid2 } = project(
-      px[p],
-      px[p + 1],
-      px[p + 2],
-      paletteRgb[a * 3],
-      paletteRgb[a * 3 + 1],
-      paletteRgb[a * 3 + 2],
-      paletteRgb[b * 3],
-      paletteRgb[b * 3 + 1],
-      paletteRgb[b * 3 + 2],
-    )
+    const { t, resid2 } = blendOf(px, i, paletteRgb, a, b)
     if (t < T_INTERIOR || t > 1 - T_INTERIOR || resid2 > RESID_MAX2) return -1
     const dr = px[p] - paletteRgb[c * 3]
     const dg = px[p + 1] - paletteRgb[c * 3 + 1]
@@ -308,17 +314,7 @@ export function returnSeamPixels(
   }
   /** Whether label `c`'s own color is a third color, off the A–B blend segment. */
   const third = (a: number, b: number, c: number): boolean =>
-    project(
-      paletteRgb[c * 3],
-      paletteRgb[c * 3 + 1],
-      paletteRgb[c * 3 + 2],
-      paletteRgb[a * 3],
-      paletteRgb[a * 3 + 1],
-      paletteRgb[a * 3 + 2],
-      paletteRgb[b * 3],
-      paletteRgb[b * 3 + 1],
-      paletteRgb[b * 3 + 2],
-    ).resid2 >= SEAM_FAR2
+    paletteBlend(paletteRgb, c, a, b).resid2 >= SEAM_FAR2
   // Rows (step 1), then columns (step w): a run starts right after its A pixel.
   for (const [step, span, lanes] of [
     [1, w, h],
@@ -339,7 +335,7 @@ export function returnSeamPixels(
           if (b < 0 || b === a || !third(a, b, c)) break
           let seam = true
           for (let j = 0; j < len && seam; j++) {
-            weight[j] = blendOf(i + j * step, a, b, c)
+            weight[j] = seamBlend(i + j * step, a, b, c)
             seam = weight[j] >= 0
           }
           if (!seam) break
@@ -367,7 +363,7 @@ export function returnSeamPixels(
 }
 
 /** Mean width (px) — twice the area over the perimeter — up to which a region can be a blend band. */
-const BAND_MAX_WIDTH = 6
+export const BAND_MAX_WIDTH = 6
 
 /**
  * Least share of a band's border the two regions it runs between must hold
@@ -389,14 +385,37 @@ const BAND_RESID_SHARE = 0.2
 
 /**
  * Squared sRGB distance (byte²) of the band's mean color from the A–B blend
- * segment up to which the band is a blend of the two. A stroke drawn in a color
- * of its own (a neutral gray strap between a blue and a black) sits off the
- * segment by more, on every pixel alike.
+ * segment up to which the band is a blend of the two, or `BAND_MEAN_SHARE` of
+ * the segment's length where that is more: the smeared chroma of a compressed
+ * edge grows with the contrast across it. A stroke drawn in a color of its own
+ * (a neutral gray strap between a blue and a black) sits off the segment by
+ * more, on every pixel alike.
  */
 const BAND_MEAN_RESID2 = 20 * 20
+const BAND_MEAN_SHARE = 0.14
 
-/** Share of a band's pixels that must lie on the A–B blend segment (within `BAND_RESID_SHARE`). */
+/** The two as one bound, `apart2` being the squared length of the segment. */
+export const meanReach2Of = (apart2: number): number =>
+  Math.max(BAND_MEAN_RESID2, BAND_MEAN_SHARE * BAND_MEAN_SHARE * apart2)
+
+/** Share of a band's pixels that must lie on the A–B blend segment, its ends included (within {@link reach2Of}). */
 const BAND_EXPLAINED = 0.7
+
+/**
+ * Squared sRGB distance (byte²) from the blends of two colors within which a
+ * pixel of a compressed edge between them is one: `BAND_RESID_SHARE` of the
+ * distance between the two (`apart2`, squared), at least `RESID_MAX2`.
+ */
+export const reach2Of = (apart2: number): number =>
+  Math.max(RESID_MAX2, BAND_RESID_SHARE * BAND_RESID_SHARE * apart2)
+
+/** Squared sRGB distance (byte²) between the colors of labels `a` and `b`. */
+export function gap2(paletteRgb: Uint8Array, a: number, b: number): number {
+  const dr = paletteRgb[a * 3] - paletteRgb[b * 3]
+  const dg = paletteRgb[a * 3 + 1] - paletteRgb[b * 3 + 1]
+  const db = paletteRgb[a * 3 + 2] - paletteRgb[b * 3 + 2]
+  return dr * dr + dg * dg + db * db
+}
 
 /**
  * Least spread of a band's coverage (its 80th less its 20th percentile) for a
@@ -411,7 +430,178 @@ const BAND_RAMP_SPREAD = 0.2
  * hair may hold: a flat core is a stroke painted in that color, while a blend
  * band has none, or the odd pixel of it where compression flattened the ramp.
  */
-const BAND_FLAT_SHARE = 0.05
+export const BAND_FLAT_SHARE = 0.05
+
+/**
+ * Least slope of a band of blend colors, as a share of the usual one of the
+ * image's plain edges, for it to be a soft edge between its two sides: a band
+ * the drawing holds there has a width of its own to cross besides its edges.
+ */
+const BAND_STEEPNESS = 0.4
+
+/** Share of either color past which a pixel lies too far from the middle of their edge to tell its slope. */
+const EDGE_MIDDLE = 0.75
+
+/** Share of either color past which it lies too far to tell what the slope is at the middle. */
+const EDGE_END = 0.95
+
+/**
+ * How far (sRGB levels) a pixel may lie beyond the color of a side and still be
+ * that color, as noise takes it; one further on has a color of its own.
+ */
+const EDGE_END_REACH = 24
+
+/** How much brighter (sRGB levels) noise makes a channel of an ink darker than a color. */
+const DARKER_NOISE = 8
+
+/**
+ * Least slope of the levelest quarter of a band that lies mostly past
+ * `EDGE_MIDDLE`, each pixel's read for the middle, as a share of the usual one:
+ * a line in a color near that of one side holds it over part of its width.
+ */
+const LEVEL_STEEPNESS = 0.6
+
+/**
+ * How much the share of `a` in the blends of labels `a` and `b` changes per pixel
+ * at `p`, or null away from the middle of their edge (`EDGE_MIDDLE`).
+ */
+export function slopeAcross(
+  px: Uint8ClampedArray,
+  labels: LabelMap,
+  paletteRgb: Uint8Array,
+  p: number,
+  a: number,
+  b: number,
+): number | null {
+  const { t } = blendOf(px, p, paletteRgb, a, b)
+  return Math.max(t, 1 - t) > EDGE_MIDDLE ? null : changeAt(px, labels, paletteRgb, p, a, b)
+}
+
+/** The slope at `p` ({@link slopeAcross}), wherever it lies. */
+function changeAt(
+  px: Uint8ClampedArray,
+  { width: w, height: h }: LabelMap,
+  paletteRgb: Uint8Array,
+  p: number,
+  a: number,
+  b: number,
+): number {
+  const share = (q: number): number => blendOf(px, q, paletteRgb, a, b).t
+  const x = p % w
+  /** The change along one axis, between the pixels on either side that the image holds. */
+  const along = (step: number, before: boolean, after: boolean): number => {
+    if (!before && !after) return 0
+    const change = share(before ? p - step : p) - share(after ? p + step : p)
+    return change / (Number(before) + Number(after))
+  }
+  return Math.hypot(along(1, x > 0, x + 1 < w), along(w, p >= w, p + w < w * h))
+}
+
+/**
+ * How far past the color of label `own` pixel `p` lies, seen from that of `other`,
+ * as a share of the distance between the two: negative short of it.
+ */
+export function pastOwn(
+  px: Uint8ClampedArray,
+  p: number,
+  paletteRgb: Uint8Array,
+  own: number,
+  other: number,
+): number {
+  let past = 0
+  for (let m = 0; m < 3; m++) {
+    const o = paletteRgb[own * 3 + m]
+    past += (px[p * 4 + m] - o) * (o - paletteRgb[other * 3 + m])
+  }
+  return past / gap2(paletteRgb, own, other)
+}
+
+/**
+ * Whether pixel `p` has a color of its own past that of label `own` at an edge
+ * with `other`: `EDGE_END_REACH` levels further on, or as far from it and darker
+ * in every channel, as black is beside a dark red whatever lies across. A pixel
+ * off to another side is the edge's own, its chroma smeared by compression.
+ */
+function liesPast(
+  px: Uint8ClampedArray,
+  p: number,
+  paletteRgb: Uint8Array,
+  own: number,
+  other: number,
+): boolean {
+  const past = pastOwn(px, p, paletteRgb, own, other)
+  if (past * Math.sqrt(gap2(paletteRgb, own, other)) > EDGE_END_REACH) return true
+  let off = 0
+  for (let m = 0; m < 3; m++) {
+    const d = px[p * 4 + m] - paletteRgb[own * 3 + m]
+    if (d > DARKER_NOISE) return false
+    off += d * d
+  }
+  return off > EDGE_END_REACH * EDGE_END_REACH
+}
+
+/** The middle one of `values`, the higher of two. */
+export const medianOf = (values: readonly number[]): number =>
+  values.toSorted((a, b) => a - b)[values.length >> 1]
+
+/**
+ * Whether a band of blend colors is as steep as a soft edge, `usual` being the
+ * usual slope of the image's plain edges, infinite where none shows. Each of
+ * `pixels` is read between the two labels `sides` gives for it.
+ *
+ * The usual slope of the pixels in the middle of the edge ({@link slopeAcross})
+ * reaches `BAND_STEEPNESS`. Where they are fewer than half, the band holds a color
+ * near that of one side, and its rims alone lie in the middle: its other pixels
+ * tell too (`LEVEL_STEEPNESS`). On an edge the slope falls with the share `t` of a
+ * color as `4t(1 − t)`, the slope of a logistic curve, so each one's is divided
+ * by that; past `EDGE_END` it says nothing, unless the pixel lies past that side's
+ * color ({@link liesPast}), where it is level. Where the slope is unknown it is
+ * steep.
+ */
+export function isSteep(
+  px: Uint8ClampedArray,
+  labels: LabelMap,
+  paletteRgb: Uint8Array,
+  pixels: readonly number[] | Int32Array,
+  sides: (p: number) => readonly [number, number],
+  usual: number,
+): boolean {
+  if (usual === Infinity) return true
+  const middle: number[] = []
+  const all: number[] = []
+  for (const p of pixels) {
+    const [a, b] = sides(p)
+    const { t } = blendOf(px, p, paletteRgb, a, b)
+    const most = Math.max(t, 1 - t)
+    if (most > EDGE_END) {
+      if (t > 0.5 ? liesPast(px, p, paletteRgb, a, b) : liesPast(px, p, paletteRgb, b, a)) {
+        all.push(0)
+      }
+      continue
+    }
+    const slope = changeAt(px, labels, paletteRgb, p, a, b)
+    all.push(slope / (4 * t * (1 - t)))
+    if (most <= EDGE_MIDDLE) middle.push(slope)
+  }
+  if (middle.length > 0 && medianOf(middle) < BAND_STEEPNESS * usual) return false
+  if (2 * middle.length >= pixels.length || all.length === 0) return true
+  return all.toSorted((s, r) => s - r)[all.length >> 2] >= LEVEL_STEEPNESS * usual
+}
+
+/**
+ * Least coverage of an outline's ink, read in lightness against the field, that
+ * a hair's darkest pixel must reach for the hair to be a stroke of that ink: a
+ * stroke thins away from the outline it leaves, but where it joins it, it is the
+ * outline's ink.
+ */
+const STROKE_PEAK_COVERAGE = 0.9
+
+/**
+ * Least share of a hair's extent (its bounding box's diagonal) the pixels where
+ * it meets outlines must span: a stroke runs from one outline to another across
+ * its field, while a glyph that touches an outline meets it at one tip.
+ */
+const STROKE_SPAN = 0.5
 
 /**
  * Passes over the regions: a band's pixels can go to a neighbor that was a band
@@ -436,15 +626,26 @@ const BAND_ROUNDS = 2
  * `BAND_MEAN_RESID2`) and `BAND_EXPLAINED` of its pixels are blends too. A hair
  * — nowhere three pixels thick — goes on that alone; a thicker band must also
  * read as a ramp across it (`BAND_RAMP_SPREAD`) with no flat core
- * (`BAND_FLAT_SHARE`), so a stroke drawn in an intermediate color is kept. A
- * line within one field, or one whose color is off the segment (a dark outline
- * between two colors), is never touched.
+ * (`BAND_FLAT_SHARE`), so a stroke drawn in an intermediate color is kept. Both
+ * are as steep as a soft edge ({@link isSteep}): grain spreads the coverage of a
+ * band the drawing holds, and leaves its slope. A line within one field, or one
+ * whose color is off the segment (a dark outline between two colors), is never
+ * touched as a band.
+ *
+ * A hair within one field that runs from outline to outline is a stroke of the
+ * outlines' ink too thin to reach full coverage — compression gives it the
+ * field's chroma, so its mean is a color of no ink — and it goes to the outline
+ * whose ink it is (see {@link strokeOfOutline}), unless its color also paints a
+ * region that is no such stroke: then it is an ink of the drawing, a glyph drawn
+ * in it that meets an outline.
  *
  * Mutates `labels`; `paletteRgb` is the RGB bytes per label, `gradient` the
  * segmenter's per-pixel gradient magnitude and `flatThreshold` its marker bound,
  * `scale` the working pixels per source pixel (widths and the hair test are in
- * source pixels). Returns the number of pixels moved. Deterministic: each pass decides every
- * component on the labels as they were and applies the moves after the scan.
+ * source pixels), `slope` the usual slope of the image's plain edges
+ * (`readEdges` in `settle.ts`), infinite where it is not known. Returns the
+ * number of pixels moved. Deterministic: each pass decides every component on the
+ * labels as they were and applies the moves after the scan.
  */
 export function dissolveBlendBands(
   image: RasterImage,
@@ -453,10 +654,11 @@ export function dissolveBlendBands(
   gradient: Float32Array,
   flatThreshold: number,
   scale = 1,
+  slope = Infinity,
 ): number {
   let moved = 0
   for (let round = 0; round < BAND_ROUNDS; round++) {
-    const m = dissolveBandsOnce(image, labels, paletteRgb, gradient, flatThreshold, scale)
+    const m = dissolveBandsOnce(image, labels, paletteRgb, gradient, flatThreshold, scale, slope)
     if (m === 0) break
     moved += m
   }
@@ -471,6 +673,7 @@ function dissolveBandsOnce(
   gradient: Float32Array,
   flatThreshold: number,
   scale: number,
+  slope: number,
 ): number {
   const { width: w, height: h, data } = labels
   const k = labels.count
@@ -483,6 +686,14 @@ function dissolveBandsOnce(
   const target = new Int32Array(n).fill(-1)
   const sides = new Uint32Array(k)
   const touched = new Int32Array(k)
+  const lightness = new Float64Array(k)
+  for (let l = 0; l < k; l++) {
+    lightness[l] = oklabLightness(paletteRgb[l * 3], paletteRgb[l * 3 + 1], paletteRgb[l * 3 + 2])
+  }
+  // Each stroke pixel's outline (or the side of the rim it lies on), applied
+  // after the scan where its label paints nothing but strokes (`ownInk` unset).
+  const stroke = new Int32Array(n).fill(-1)
+  const ownInk = new Uint8Array(k)
   // A hair is nowhere three source pixels thick: no pixel has a full square of
   // its own label of that side around it.
   const r = Math.max(1, Math.round(scale))
@@ -550,6 +761,33 @@ function dissolveBandsOnce(
     }
     const sa = a >= 0 ? sides[a] : 0
     const sb = b >= 0 ? sides[b] : 0
+    // A stroke of an outline: thin, bordered by its field (lighter) and by
+    // outlines (darker), none of which runs along it.
+    let outlined =
+      b >= 0 && total === per && 2 * len <= maxWidth * per && lightness[a] > lightness[c]
+    for (let j = 0; j < touchedN && outlined; j++) {
+      const l = touched[j]
+      if (l === a) continue
+      outlined = lightness[l] < lightness[c] && sides[l] <= BAND_SIDE_SHARE * per
+    }
+    const isStroke =
+      outlined &&
+      strokeOfOutline(
+        labels,
+        px,
+        paletteRgb,
+        lightness,
+        sides,
+        touched,
+        touchedN,
+        members,
+        len,
+        c,
+        a,
+        isBlock,
+        stroke,
+      )
+    if (!isStroke) ownInk[c] = 1
     for (let j = 0; j < touchedN; j++) sides[touched[j]] = 0
     if (2 * len > maxWidth * per || b < 0) continue
     if (sa + sb < NEIGHBOR_COVERAGE * total || sb < BAND_SIDE_SHARE * (sa + sb)) continue
@@ -569,23 +807,18 @@ function dissolveBandsOnce(
       sumB += px[o + 2]
     }
     const mean = project(sumR / len, sumG / len, sumB / len, ar, ag, ab, br, bg, bb)
-    if (mean.t < T_INTERIOR || mean.t > 1 - T_INTERIOR || mean.resid2 > BAND_MEAN_RESID2) continue
-    const dr = ar - br
-    const dg = ag - bg
-    const db = ab - bb
-    const bar2 = Math.max(
-      RESID_MAX2,
-      BAND_RESID_SHARE * BAND_RESID_SHARE * (dr * dr + dg * dg + db * db),
-    )
+    const apart2 = gap2(paletteRgb, a, b)
+    if (mean.t < T_INTERIOR || mean.t > 1 - T_INTERIOR) continue
+    if (mean.resid2 > meanReach2Of(apart2)) continue
+    const reach2 = reach2Of(apart2)
     let explained = 0
     let flat = 0
     let hair = true
     for (let j = 0; j < len; j++) {
       const p = members[j]
-      const o = p * 4
-      const { t, resid2 } = project(px[o], px[o + 1], px[o + 2], ar, ag, ab, br, bg, bb)
+      const { t, resid2 } = blendOf(px, p, paletteRgb, a, b)
       ts[j] = t
-      if (resid2 <= bar2 && t >= T_INTERIOR && t <= 1 - T_INTERIOR) explained++
+      if (resid2 <= reach2) explained++
       if (gradient[p] < flatThreshold) flat++
       if (hair && isBlock(p, c)) hair = false
     }
@@ -596,7 +829,12 @@ function dissolveBandsOnce(
       const spread = sorted[Math.floor(0.8 * (len - 1))] - sorted[Math.floor(0.2 * (len - 1))]
       if (spread < BAND_RAMP_SPREAD) continue
     }
+    const between = [a, b] as const
+    if (!isSteep(px, labels, paletteRgb, members.subarray(0, len), () => between, slope)) continue
     for (let j = 0; j < len; j++) target[members[j]] = ts[j] >= 0.5 ? a : b
+  }
+  for (let i = 0; i < n; i++) {
+    if (stroke[i] >= 0 && ownInk[data[i]] === 0) target[i] = stroke[i]
   }
   let moved = 0
   for (let i = 0; i < n; i++) {
@@ -605,4 +843,113 @@ function dissolveBandsOnce(
     moved++
   }
   return moved
+}
+
+/**
+ * Whether a thin component of label `c` within field `f` (its other sides, in
+ * `sides`/`touched`, darker outlines none of which runs along it) is a stroke of
+ * an outline's ink: a hair (no pixel `isBlock`) that meets outlines at places
+ * spanning `STROKE_SPAN` of its extent, whose darkest pixel reaches
+ * `STROKE_PEAK_COVERAGE` of an outline's ink in lightness — the ink of the
+ * outline it meets most among those it reaches. Where it is, each of its pixels'
+ * destination is written to `stroke`: a pixel along another outline is that
+ * outline's rim, and goes to it or to the field by its coverage; every other
+ * pixel goes to the ink's outline.
+ */
+function strokeOfOutline(
+  labels: LabelMap,
+  px: Uint8ClampedArray,
+  paletteRgb: Uint8Array,
+  lightness: Float64Array,
+  sides: Uint32Array,
+  touched: Int32Array,
+  touchedN: number,
+  members: Int32Array,
+  len: number,
+  c: number,
+  f: number,
+  isBlock: (p: number, c: number) => boolean,
+  stroke: Int32Array,
+): boolean {
+  const { width: w, height: h, data } = labels
+  const n = w * h
+  // Its extent, the extent of the pixels where it meets an outline, and its
+  // darkest pixel.
+  let x0 = w
+  let y0 = h
+  let x1 = -1
+  let y1 = -1
+  let mx0 = w
+  let my0 = h
+  let mx1 = -1
+  let my1 = -1
+  let darkest = Infinity
+  for (let j = 0; j < len; j++) {
+    const p = members[j]
+    const x = p % w
+    const y = (p - x) / w
+    x0 = Math.min(x0, x)
+    x1 = Math.max(x1, x)
+    y0 = Math.min(y0, y)
+    y1 = Math.max(y1, y)
+    const meets =
+      (x > 0 && data[p - 1] !== c && data[p - 1] !== f) ||
+      (x < w - 1 && data[p + 1] !== c && data[p + 1] !== f) ||
+      (y > 0 && data[p - w] !== c && data[p - w] !== f) ||
+      (y < h - 1 && data[p + w] !== c && data[p + w] !== f)
+    if (meets) {
+      mx0 = Math.min(mx0, x)
+      mx1 = Math.max(mx1, x)
+      my0 = Math.min(my0, y)
+      my1 = Math.max(my1, y)
+    }
+    const o = p * 4
+    darkest = Math.min(darkest, oklabLightness(px[o], px[o + 1], px[o + 2]))
+  }
+  if (mx1 < 0 || Math.hypot(mx1 - mx0, my1 - my0) < STROKE_SPAN * Math.hypot(x1 - x0, y1 - y0)) {
+    return false
+  }
+  const lf = lightness[f]
+  let ink = -1
+  for (let j = 0; j < touchedN; j++) {
+    const l = touched[j]
+    if (l === f || (lf - darkest) / (lf - lightness[l]) < STROKE_PEAK_COVERAGE) continue
+    if (ink < 0 || sides[l] > sides[ink] || (sides[l] === sides[ink] && l < ink)) ink = l
+  }
+  if (ink < 0) return false
+  for (let j = 0; j < len; j++) if (isBlock(members[j], c)) return false
+  for (let j = 0; j < len; j++) {
+    const p = members[j]
+    const x = p % w
+    let rim = -1
+    let onInk = false
+    for (let dir = 0; dir < 4; dir++) {
+      let q: number
+      if (dir === 0) q = x > 0 ? p - 1 : -1
+      else if (dir === 1) q = x < w - 1 ? p + 1 : -1
+      else if (dir === 2) q = p >= w ? p - w : -1
+      else q = p < n - w ? p + w : -1
+      const l = q >= 0 ? data[q] : -1
+      if (l === ink) onInk = true
+      else if (l >= 0 && l !== c && l !== f && rim < 0) rim = l
+    }
+    if (onInk || rim < 0) {
+      stroke[p] = ink
+      continue
+    }
+    const o = p * 4
+    const { t } = project(
+      px[o],
+      px[o + 1],
+      px[o + 2],
+      paletteRgb[rim * 3],
+      paletteRgb[rim * 3 + 1],
+      paletteRgb[rim * 3 + 2],
+      paletteRgb[f * 3],
+      paletteRgb[f * 3 + 1],
+      paletteRgb[f * 3 + 2],
+    )
+    stroke[p] = t >= 0.5 ? rim : f
+  }
+  return true
 }

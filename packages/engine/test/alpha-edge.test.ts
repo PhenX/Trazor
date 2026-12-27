@@ -150,17 +150,16 @@ describe('exterior edges against transparency', () => {
   }
 
   it('lands an anti-aliased straight edge on its true sub-pixel line, as lines', async () => {
+    // The drawing's one ink, so the shape's own edge is the one that shows.
     const result = await vectorize(
       coverageRect(EDGE_X),
-      settings({ alphaThreshold: 128 }),
+      settings({ alphaThreshold: 128, palette: ['#c82832'] }),
       undefined,
-      {
-        withDocument: true,
-      },
+      { withDocument: true },
     )
-    const shape = (result.document?.shapes ?? [])[0]
-    expect(shape).toBeDefined()
-    const cmds = shape.commands
+    const shapes = result.document?.shapes ?? []
+    expect(shapes).toHaveLength(1)
+    const cmds = shapes[0].commands
     const xs = cmds
       .filter((c): c is Extract<PathCommand, { x: number }> => 'x' in c)
       .map((c) => c.x)

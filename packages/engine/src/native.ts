@@ -130,6 +130,8 @@ import type {
   HelperUnitPaint,
 } from './protocol'
 import { sheetSetback } from './setback'
+import { fillSheet, stackSheets } from './sheets'
+import type { SheetPlan, SheetReach, StackSheets } from './sheets'
 import {
   cutoutRegions,
   nestedFaces,
@@ -375,9 +377,9 @@ interface PaletteEntry {
   rings?: LayerRings
   /**
    * The stacked layering plan (base label map, paint order, lifted islands),
-   * which follows from this entry's labels and counts alone. Retained alongside
-   * the rings so a re-run — sequential or across helpers — skips the enclosed-
-   * component scan and the stacking sort.
+   * which follows from this entry's labels and counts and from how far its
+   * sheets reach. Retained alongside the rings so a re-run — sequential or
+   * across helpers — skips the enclosed-component scan and the stacking sort.
    */
   stack?: StackPlan
 }
@@ -388,11 +390,7 @@ interface PaletteEntry {
  * paint order, and the island layers that follow them on top. Derived from the
  * labels and their counts, so it is byte-identical to recomputation.
  */
-export interface StackPlan {
-  stackLabels: Int32Array
-  /** Size of the label space (the palette length) the labels index into. */
-  labelCount: number
-  /** Base-layer paint order (layer index ⇒ label). */
+export interface StackPlan extends SheetPlan {
   order: number[]
   /** Island layers in paint order after the base layers. */
   islands: { label: number; pixels: number[] }[]
@@ -713,10 +711,20 @@ function preKeyOf(s: VectorizeSettings): string {
   ].join('|')
 }
 
+/**
+ * Whether region growing may keep a visibly distinct color past the budget: the
+ * budget is the engine's own (`autoPaletteSize`) and a color is paint, not a
+ * part to produce as on grouped layers and cutout or nested faces.
+ */
+function keepsVisibleColors(s: VectorizeSettings): boolean {
+  return s.autoPaletteSize && s.layering === 'stacked' && !s.groupByColor
+}
+
 /** Settings that change the quantized + cleaned label map. */
 function palKeyOf(s: VectorizeSettings): string {
   return [
     s.segmentation,
+    s.segmentation === 'regions' && keepsVisibleColors(s) ? 'v' : '-',
     s.paletteSize,
     s.autoPaletteSize,
     s.colorSpace,
@@ -737,14 +745,14 @@ function palKeyOf(s: VectorizeSettings): string {
 
 /**
  * Settings that change the stacked layers' decomposed rings, beyond the label
- * map they are cut from (the palette entry's own key). The layer masks follow
- * from the labels and counts alone — the stacking order, the lifted islands and
- * the per-layer union flood are all derived from them — so only the tracer's own
- * decomposition inputs are left. `traceMinArea` already folds in
+ * map they are cut from (the palette entry's own key). The stacking order, the
+ * lifted islands and the sheets all follow from the labels, the counts and
+ * whether the sheets are whole (`groupByColor`), which leaves that and the
+ * tracer's own decomposition inputs. `traceMinArea` already folds in
  * `preserveDetails`; an edge hint disables caching altogether.
  */
 function ringKeyOf(s: VectorizeSettings, traceMinArea: number): string {
-  return [s.layering, s.turnPolicy, traceMinArea].join('|')
+  return [s.layering, s.groupByColor, s.turnPolicy, traceMinArea].join('|')
 }
 
 /** Settings that change the binarized ink mask and its sub-pixel coverage field. */
@@ -1291,14 +1299,13 @@ async function colorPipeline(
     // and cutout or nested faces. On stacked layers under `autoPaletteSize` it
     // is the engine's own budget, spent until the next fold would repaint a
     // visibly distinct feature, which keeps its color past it (at most twice
-    // the budget).
+    // the budget, or 64 colors for a budget of 24 and more).
     const seg = segmentRegions(image, {
       mergeThreshold: SEGMENT_MERGE_THRESHOLD,
       mergeSizeBias: SEGMENT_SIZE_BIAS,
       minRegionArea: settings.minRegionArea,
       maxRegions: settings.paletteSize,
-      keepVisibleColors:
-        settings.autoPaletteSize && settings.layering === 'stacked' && !settings.groupByColor,
+      keepVisibleColors: keepsVisibleColors(settings),
       mask: opaque,
       scale: settings.supersample,
     })
@@ -1351,15 +1358,20 @@ async function colorPipeline(
     if (canCachePal) cacheStats(cache!).palMisses++
     // Keep anti-aliased boundary pixels out of the k-means training sample so
     // rim mixtures cannot capture a palette entry (no effect on the exact and
-    // fixed-palette paths, which quantize resolves without clustering).
-    const edges = detectEdges(image, CLUSTER_EDGE_THRESHOLD, settings.supersample)
-    const clusterSample: BinaryMask = {
-      width: image.width,
-      height: image.height,
-      data: new Uint8Array(image.width * image.height),
-    }
-    for (let i = 0; i < clusterSample.data.length; i++) {
-      clusterSample.data[i] = edges.data[i] === 0 ? 1 : 0
+    // fixed-palette paths, which quantize resolves without clustering). Pixel
+    // art has no such rim, and nearly all of its pixels lie on an edge: its
+    // colors are trained on every pixel.
+    let clusterSample: BinaryMask | undefined
+    if (settings.curveMode !== 'pixel') {
+      const edges = detectEdges(image, CLUSTER_EDGE_THRESHOLD, settings.supersample)
+      clusterSample = {
+        width: image.width,
+        height: image.height,
+        data: new Uint8Array(image.width * image.height),
+      }
+      for (let i = 0; i < clusterSample.data.length; i++) {
+        clusterSample.data[i] = edges.data[i] === 0 ? 1 : 0
+      }
     }
     const quantOpts = {
       k: settings.paletteSize,
@@ -1789,6 +1801,7 @@ async function colorPipeline(
       stackLabels: Int32Array,
       label: number,
       translucent: boolean,
+      stacking?: { position: Int32Array; layer: number },
     ): SignedField | undefined =>
       refinesEdges
         ? layerField({
@@ -1800,6 +1813,8 @@ async function colorPipeline(
             paletteRgb,
             label,
             alpha: translucent ? undefined : alphaField,
+            position: stacking?.position,
+            layer: stacking?.layer,
           })
         : undefined
 
@@ -1889,7 +1904,13 @@ async function colorPipeline(
       )
 
     if (planar && planarFits) {
-      const plan = stackPlanFor(labels, counts, paletteEntry, canCachePal ? cache : undefined)
+      const plan = stackPlanFor(
+        labels,
+        counts,
+        sheetReach(settings, planar !== undefined),
+        paletteEntry,
+        canCachePal ? cache : undefined,
+      )
       const { faces } = planar.map
       // Each face's label as the base layers paint it, and the lifted islands' faces.
       const paintLabel = new Int32Array(faces.count).fill(-1)
@@ -1932,11 +1953,17 @@ async function colorPipeline(
         )
       }
     } else if (helpers) {
-      // Each layer is an independent unit: the helper rebuilds the layer's union
-      // flood from the shared plan, decomposes it, fits the curve chain and
-      // serializes its shapes. Units come back in layer order, so the paint
-      // order — and with it every `layerId` and the SVG text — is unchanged.
-      const plan = stackPlanFor(labels, counts, paletteEntry, canCachePal ? cache : undefined)
+      // Each layer is an independent unit: the helper fills the layer's sheet
+      // from the shared plan, decomposes it, fits the curve chain and serializes
+      // its shapes. Units come back in layer order, so the paint order — and
+      // with it every `layerId` and the SVG text — is unchanged.
+      const plan = stackPlanFor(
+        labels,
+        counts,
+        sheetReach(settings, planar !== undefined),
+        paletteEntry,
+        canCachePal ? cache : undefined,
+      )
       const labelOf = (unit: number): number =>
         unit < plan.order.length ? plan.order[unit] : plan.islands[unit - plan.order.length].label
       const total = plan.order.length + plan.islands.length
@@ -1986,11 +2013,19 @@ async function colorPipeline(
       // Rings and polygons are retained only when there is a cache to hold them.
       const layers: RingLayer[] | undefined = canCachePal ? [] : undefined
       const polygonSets: (RingFit | null)[][] | undefined = layers && wantPolygons ? [] : undefined
-      const plan = stackPlanFor(labels, counts, paletteEntry, canCachePal ? cache : undefined)
-      const position = paintPositions(plan)
+      const plan = stackPlanFor(
+        labels,
+        counts,
+        sheetReach(settings, planar !== undefined),
+        paletteEntry,
+        canCachePal ? cache : undefined,
+      )
+      const sheets = stackSheets(plan, labels.width)
+      const { position } = sheets
       await decomposeStackedLayers(
         labels,
         plan,
+        sheets,
         settings.turnPolicy,
         traceMinArea,
         startLayers,
@@ -2000,6 +2035,7 @@ async function colorPipeline(
             plan.stackLabels,
             island ? label : -1,
             opacityOf(label) !== undefined,
+            island ? undefined : { position, layer: position[label] },
           )
           // A base layer's edge under a sheet above it is set back beneath the
           // sheet; an island is painted over everything and hides nothing.
@@ -2015,7 +2051,9 @@ async function colorPipeline(
                   scale: settings.supersample,
                 }
               : undefined
-          const polygons = wantPolygons ? layerPolygons(paths, field, hidden) : undefined
+          const polygons = wantPolygons
+            ? layerPolygons(paths, field, hidden, settings.supersample)
+            : undefined
           layers?.push({ label, paths })
           if (polygonSets && polygons) polygonSets.push(polygons)
           await paintLayer(label, paths, polygons)
@@ -2041,12 +2079,13 @@ async function colorPipeline(
  * edges and the transparency coverage); without one they depend on the rings
  * alone. With `hidden` — a base layer's stacking — each ring's edges that run
  * under a sheet painted above it are set back beneath that sheet
- * (`sheetSetback`).
+ * (`sheetSetback`). `scale` is the working pixels per source pixel.
  */
 function layerPolygons(
   paths: CrackPath[],
   field?: SignedField,
   hidden?: LayerStacking,
+  scale = 1,
 ): (RingFit | null)[] {
   return paths.map((p) =>
     ringPolygon(
@@ -2064,6 +2103,7 @@ function layerPolygons(
             hidden.scale,
           )
         : undefined,
+      scale,
     ),
   )
 }
@@ -2080,11 +2120,14 @@ interface LayerStacking {
   scale: number
 }
 
-/** Each label's paint position among the base layers (−1 for a label not in `order`). */
-function paintPositions(plan: StackPlan): Int32Array {
-  const position = new Int32Array(plan.labelCount).fill(-1)
-  for (let i = 0; i < plan.order.length; i++) position[plan.order[i]] = i
-  return position
+/**
+ * How the stacked sheets are cut: whole where each color is a sheet to produce and
+ * lay the others on (`groupByColor`), and where the sheets come from the faces of a
+ * planar map (`planar`) and the plan only picks their base; elsewhere each runs on
+ * under what lies on it.
+ */
+function sheetReach(s: VectorizeSettings, planar: boolean): SheetReach {
+  return { scale: s.supersample, whole: s.groupByColor || planar }
 }
 
 /**
@@ -2092,23 +2135,22 @@ function paintPositions(plan: StackPlan): Int32Array {
  * the base layers' order, the label map they are cut from, and the enclosed
  * pockets lifted onto their own top layers.
  *
- * Each layer covers itself plus the sheets above that its own color actually
- * reaches, so lower shapes extend underneath their neighbours and edges cannot
- * crack — without dragging in far regions already covered by their own sheets
- * (see the per-layer flood in {@link decomposeStackedLayers}). The most
- * connective color — the one whose regions have the largest total perimeter,
- * i.e. that borders the most other regions — is pinned to the bottom as the
- * base, so it reads as the outline/backdrop showing between the colors stacked
- * on top: the standard layered-vinyl build (a cartoon's black outline, a flat
- * design's background). A thin outline threading between regions outscores a
- * compact blob of the same color, and a tiny dark speck never wins. A vote this
- * close is no vote, though: when other colors come within `BASE_CONTEST` of the
- * leader's perimeter (a poster's backdrop against its letter fill, a cartoon's
- * outline against its white ground), each contender's stack is built and the one
- * whose layers trace the least edge is kept ({@link stackedEdge}). The rest
- * stack by descending area (large fields low, small details on top). Order sets
- * only which sheet is the full base and the layer/group order — never the
- * rendered pixels, since each pixel's topmost layer is its own.
+ * Each layer's sheet covers itself and runs on under what is painted above it
+ * and lies on it, with a lap under the rest, so edges cannot crack
+ * ({@link fillSheet}). The most connective color — the one whose regions have
+ * the largest total perimeter, i.e. that borders the most other regions — is
+ * pinned to the bottom as the base, so it reads as the outline/backdrop showing
+ * between the colors stacked on top: the standard layered-vinyl build (a
+ * cartoon's black outline, a flat design's background). A thin outline
+ * threading between regions outscores a compact blob of the same color, and a
+ * tiny dark speck never wins. A vote this close is no vote, though: when other
+ * colors come within `BASE_CONTEST` of the leader's perimeter (a poster's
+ * backdrop against its letter fill, a cartoon's outline against its white
+ * ground), each contender's stack is built and the one whose layers trace the
+ * least edge is kept ({@link stackedEdge}). The rest stack by descending area
+ * (large fields low, small details on top). Order sets only which sheet is the
+ * base and the layer/group order — never the rendered pixels, since each
+ * pixel's topmost layer is its own.
  *
  * An enclosed island whose color sits below its surround punches a floating
  * hole in every layer stacked over it. Because the island is ringed by a single
@@ -2122,17 +2164,17 @@ function paintPositions(plan: StackPlan): Int32Array {
  * show through and the rendered pixels are unchanged — only the cut layers get
  * cleaner.
  */
-export function stackPlan(labels: LabelMap, counts: Uint32Array): StackPlan {
+export function stackPlan(labels: LabelMap, counts: Uint32Array, reach: SheetReach): StackPlan {
   const perim = regionPerimeters(labels)
   const enclosedAll = findEnclosedComponents(labels)
   const contenders = baseContenders(perim, counts)
-  if (contenders.length < 2) return planWith(labels, counts, enclosedAll, stackingOrder)
+  if (contenders.length < 2) return planWith(labels, counts, reach, enclosedAll, stackingOrder)
   // A contested base: trace each contender's stack and keep the one whose
   // layers draw the least edge (the first, most connective one on a tie).
   let best: StackPlan | undefined
   let bestEdge = Infinity
   for (const base of contenders) {
-    const plan = planOnBase(labels, counts, base, enclosedAll)
+    const plan = planOnBase(labels, counts, reach, base, enclosedAll)
     const edge = stackedEdge(plan, labels.width)
     if (edge < bestEdge) {
       bestEdge = edge
@@ -2151,6 +2193,7 @@ export function stackPlan(labels: LabelMap, counts: Uint32Array): StackPlan {
 function planWith(
   labels: LabelMap,
   counts: Uint32Array,
+  reach: SheetReach,
   enclosedAll: readonly EnclosedComponent[],
   pickOrder: (labels: LabelMap, counts: Uint32Array) => number[],
 ): StackPlan {
@@ -2197,7 +2240,14 @@ function planWith(
     .toSorted((a, b) => a - b)
     .map((label) => ({ label, pixels: byColor.get(label) as number[] }))
 
-  return { stackLabels, labelCount: counts.length, order, islands }
+  return {
+    stackLabels,
+    labelCount: counts.length,
+    order,
+    islands,
+    scale: reach.scale,
+    whole: reach.whole,
+  }
 }
 
 /**
@@ -2228,10 +2278,11 @@ function baseContenders(perim: Float64Array, counts: Uint32Array): number[] {
 export function planOnBase(
   labels: LabelMap,
   counts: Uint32Array,
+  reach: SheetReach,
   base: number,
   enclosedAll: readonly EnclosedComponent[] = findEnclosedComponents(labels),
 ): StackPlan {
-  return planWith(labels, counts, enclosedAll, (_, c) => orderOnBase(c, base))
+  return planWith(labels, counts, reach, enclosedAll, (_, c) => orderOnBase(c, base))
 }
 
 /** `base` first, then every other label with pixels by descending pixel count. */
@@ -2244,72 +2295,15 @@ function orderOnBase(counts: Uint32Array, base: number): number[] {
 }
 
 /**
- * The edge a stacked plan's layers trace: the perimeter (cell sides facing
- * outside) of every base layer's cut — its own color's union components through
- * the labels painted at or above it, as {@link decomposeStackedLayers} builds
- * them — plus every island layer's. The cuts are nested (each layer's is taken
- * from the labels at or above it), so they are built once, top layer down: each
- * layer's pixels join a union-find whose components keep their perimeter as
- * they merge (a shared side takes two off), and a layer's cut is the components
- * its own pixels landed in. Linear in the pixels, however many layers.
+ * The edge a stacked plan's layers trace, in pixel sides: the outline of every
+ * base layer's sheet ({@link fillSheet}) plus every island layer's.
  */
 export function stackedEdge(plan: StackPlan, width: number): number {
-  const labels = plan.stackLabels
-  const n = labels.length
-  const { order } = plan
-  // Pixels bucketed by label, one pass.
-  const size = new Int32Array(plan.labelCount + 1)
-  for (let p = 0; p < n; p++) if (labels[p] >= 0) size[labels[p] + 1]++
-  for (let l = 0; l < plan.labelCount; l++) size[l + 1] += size[l]
-  const bucket = new Int32Array(size[plan.labelCount])
-  const fill = size.slice(0, plan.labelCount)
-  for (let p = 0; p < n; p++) if (labels[p] >= 0) bucket[fill[labels[p]]++] = p
-
-  const parent = new Int32Array(n).fill(-1)
-  const perim = new Int32Array(n)
-  const seen = new Int32Array(n).fill(-1)
-  const find = (p: number): number => {
-    let r = p
-    while (parent[r] !== r) r = parent[r]
-    while (parent[p] !== r) {
-      const next = parent[p]
-      parent[p] = r
-      p = next
-    }
-    return r
-  }
-  const join = (p: number, q: number): void => {
-    const a = find(p)
-    const b = find(q)
-    if (a === b) {
-      perim[a] -= 2
-      return
-    }
-    const keep = a < b ? a : b
-    const drop = a < b ? b : a
-    parent[drop] = keep
-    perim[keep] += perim[drop] - 2
-  }
+  const n = plan.stackLabels.length
+  const sheets = stackSheets(plan, width)
+  const cut = new Uint8Array(n)
   let edge = 0
-  for (let layer = order.length - 1; layer >= 0; layer--) {
-    const label = order[layer]
-    for (let k = size[label]; k < size[label + 1]; k++) {
-      const p = bucket[k]
-      parent[p] = p
-      perim[p] = 4
-      const x = p - ((p / width) | 0) * width
-      if (x > 0 && parent[p - 1] >= 0) join(p, p - 1)
-      if (x < width - 1 && parent[p + 1] >= 0) join(p, p + 1)
-      if (p >= width && parent[p - width] >= 0) join(p, p - width)
-      if (p < n - width && parent[p + width] >= 0) join(p, p + width)
-    }
-    for (let k = size[label]; k < size[label + 1]; k++) {
-      const r = find(bucket[k])
-      if (seen[r] === layer) continue
-      seen[r] = layer
-      edge += perim[r]
-    }
-  }
+  for (let k = 0; k < plan.order.length; k++) edge += fillSheet(sheets, k, cut)
   // An island layer's cut is exactly its own pixels.
   const own = new Uint8Array(n)
   for (const island of plan.islands) {
@@ -2330,16 +2324,17 @@ export function stackedEdge(plan: StackPlan, width: number): number {
 function stackPlanFor(
   labels: LabelMap,
   counts: Uint32Array,
+  reach: SheetReach,
   entry: PaletteEntry | undefined,
   cache: StageCache | undefined,
 ): StackPlan {
   const held = entry?.stack
-  if (held) {
+  if (held && held.whole === reach.whole) {
     if (cache) cacheStats(cache).stackHits++
     return held
   }
   if (cache) cacheStats(cache).stackMisses++
-  const plan = stackPlan(labels, counts)
+  const plan = stackPlan(labels, counts, reach)
   if (entry) {
     // One plan at a time, like the rings: the older entries keep their labels
     // (cheap to re-plan from) but drop the base label map, which is the bulk.
@@ -2377,6 +2372,8 @@ function stackPayload(
     islandLabels,
     islandPixels,
     islandOffsets,
+    scale: plan.scale,
+    whole: plan.whole,
     turnPolicy,
     minArea,
   }
@@ -2384,115 +2381,34 @@ function stackPayload(
 
 /**
  * Stacked layering: build each cut layer's mask from `plan` and decompose it
- * into boundary rings, handing them to `onLayer` in paint order (base layers
- * bottom-up, then the lifted island layers) along with the mask they were cut
- * from — valid until the next layer is built — and whether the layer is a
- * lifted island. `startLayers` reports the layer total first, so a caller can
- * drive progress; `onLayer` is awaited, so the caller controls where the loop
- * yields.
+ * into boundary rings, handing them to `onLayer` in paint order (each base
+ * layer's sheet in `sheets`, bottom-up, then the lifted island layers) along
+ * with the mask they were cut from — valid until the next layer is built — and
+ * whether the layer is a lifted island. `startLayers` reports the layer total
+ * first, so a caller can drive progress; `onLayer` is awaited, so the caller
+ * controls where the loop yields.
  */
 async function decomposeStackedLayers(
   labels: LabelMap,
   plan: StackPlan,
+  sheets: StackSheets,
   turnPolicy: TurnPolicy,
   minArea: number,
   startLayers: (total: number) => void,
   onLayer: (label: number, paths: CrackPath[], mask: Uint8Array, island: boolean) => Promise<void>,
 ): Promise<void> {
   const floor = Math.max(1, minArea)
-  const stackData = plan.stackLabels
-  const order = plan.order
-
-  // Pixel indices bucketed by label (one O(n) pass) so each layer is built
-  // from the previous one by removing just the label that dropped out — the
-  // union masks are the same bits as a per-layer full rescan, at O(n) total
-  // instead of O(k·n).
-  const nPix = stackData.length
-  const labelCount = plan.labelCount
-  const stackCounts = new Uint32Array(labelCount)
-  for (let p = 0; p < nPix; p++) {
-    const l = stackData[p]
-    if (l >= 0) stackCounts[l]++
-  }
-  const offset = new Int32Array(labelCount + 1)
-  for (let l = 0; l < labelCount; l++) offset[l + 1] = offset[l] + stackCounts[l]
-  const bucket = new Int32Array(offset[labelCount])
-  const cursor = offset.slice(0, labelCount)
-  for (let p = 0; p < nPix; p++) {
-    const l = stackData[p]
-    if (l >= 0) bucket[cursor[l]++] = p
-  }
-
-  const unionMask: BinaryMask = {
-    width: labels.width,
-    height: labels.height,
-    data: new Uint8Array(nPix),
-  }
-  const union = unionMask.data
-  // Layer 0's union is every labeled pixel (all layers stacked); higher layers
-  // peel off. The union is only the running membership test for the flood
-  // below — it is never traced directly.
-  for (let p = 0; p < nPix; p++) union[p] = stackData[p] >= 0 ? 1 : 0
-
-  // A lower layer extends under the sheets above it so their shared edges
-  // cannot crack — but only where its own color actually reaches. The raw
-  // union also drags in far regions that sit entirely above this layer and
-  // are already fully covered by their own sheets: redundant underlay this
-  // layer's color never touches, so it backs none of this layer's seams and
-  // only adds area to weed. Keep just the union components the layer's own
-  // color reaches — flood 4-connected from its pixels through the union — so
-  // those disconnected islands drop out of the cut. The region directly below
-  // a dropped island still backs it, so no seam is lost; and the base, whose
-  // color threads the whole silhouette, still floods to one full solid.
-  const cutMask: BinaryMask = {
-    width: labels.width,
-    height: labels.height,
-    data: new Uint8Array(nPix),
-  }
+  const { width, height } = labels
+  const cutMask: BinaryMask = { width, height, data: new Uint8Array(width * height) }
   const cut = cutMask.data
-  const flood = new Int32Array(nPix)
-  const w = labels.width
 
   // The paint order is the base layers followed by the island layers on top.
-  startLayers(order.length + plan.islands.length)
-  for (let i = 0; i < order.length; i++) {
-    const label = order[i]
-    // Seed the flood from this layer's own pixels, then grow through the
-    // union; `cut` ends up as exactly the union components its color reaches.
-    cut.fill(0)
-    let sp = 0
-    for (let k = offset[label]; k < offset[label + 1]; k++) {
-      const p = bucket[k]
-      if (cut[p] === 0) {
-        cut[p] = 1
-        flood[sp++] = p
-      }
-    }
-    while (sp > 0) {
-      const p = flood[--sp]
-      const x = p - ((p / w) | 0) * w
-      if (x > 0 && union[p - 1] === 1 && cut[p - 1] === 0) {
-        cut[p - 1] = 1
-        flood[sp++] = p - 1
-      }
-      if (x < w - 1 && union[p + 1] === 1 && cut[p + 1] === 0) {
-        cut[p + 1] = 1
-        flood[sp++] = p + 1
-      }
-      if (p >= w && union[p - w] === 1 && cut[p - w] === 0) {
-        cut[p - w] = 1
-        flood[sp++] = p - w
-      }
-      if (p < nPix - w && union[p + w] === 1 && cut[p + w] === 0) {
-        cut[p + w] = 1
-        flood[sp++] = p + w
-      }
-    }
+  startLayers(plan.order.length + plan.islands.length)
+  for (let i = 0; i < plan.order.length; i++) {
+    fillSheet(sheets, i, cut)
     const paths = decomposeMask(cutMask, turnPolicy, floor)
-    // Remove this layer's own pixels so the next union is the layers below it.
-    for (let k = offset[label]; k < offset[label + 1]; k++) union[bucket[k]] = 0
     // oxlint-disable-next-line no-await-in-loop
-    await onLayer(label, paths, cut, false)
+    await onLayer(plan.order[i], paths, cut, false)
   }
 
   // Island layers: each lifted color repainted on top of every base layer.
@@ -3092,7 +3008,9 @@ async function inkPipeline(
         if (polygons) {
           cacheStats(cache!).polyHits++
         } else {
-          polygons = paths.map((p) => ringPolygon(p.points, coverage))
+          polygons = paths.map((p) =>
+            ringPolygon(p.points, coverage, undefined, settings.supersample),
+          )
           if (entry) {
             entry.polygons = polygons
             cacheStats(cache!).polyMisses++
@@ -3268,9 +3186,9 @@ function regionPerimeters(labels: LabelMap): Float64Array {
 /**
  * Stacking order for a label map, base first: the most connective color (max
  * region perimeter — it borders the most other regions) is pinned to the bottom
- * as the full-silhouette base; the rest follow by descending pixel count. Labels
- * with no pixels are omitted. Only the base is re-seated, so the deterministic
- * area order is otherwise preserved.
+ * as the base; the rest follow by descending pixel count. Labels with no pixels
+ * are omitted. Only the base is re-seated, so the deterministic area order is
+ * otherwise preserved.
  */
 function stackingOrder(labels: LabelMap, counts: Uint32Array): number[] {
   const order: number[] = []

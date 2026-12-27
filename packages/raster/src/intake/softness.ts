@@ -234,7 +234,8 @@ function axisCosine(
  * With `d(i) = prof[i+1] − prof[i]`, a transition is `d[s..e)` of one sign with every
  * `|d| > FLAT_EPS`; with `total = Σ |d|`, its centroid is `μ = Σ |d_i|·i / total` and its
  * spread `Σ |d_i|·(i − μ)² / total`. Its center pixel, where the gradient is read, is
- * `⌊(s + e)/2⌋ + 1`. O(length).
+ * `⌊(s + e)/2⌋ + 1`. A value that is no number, a missing pixel's, is in no transition and
+ * no plateau: `NaN` fails both tests as they are written. O(length).
  */
 function scanProfile(
   prof: Float64Array,
@@ -250,7 +251,7 @@ function scanProfile(
   let lastSign = 0
   let k = 0
   while (k < m) {
-    if (Math.abs(prof[k + 1] - prof[k]) <= FLAT_EPS) {
+    if (!(Math.abs(prof[k + 1] - prof[k]) > FLAT_EPS)) {
       k++
       continue
     }
@@ -273,7 +274,7 @@ function scanProfile(
     if (s < PLATEAU || e + PLATEAU > m) continue
     const pre = Math.abs(prof[s] - prof[s - PLATEAU])
     const post = Math.abs(prof[e + PLATEAU] - prof[e])
-    if (pre > PLATEAU_SLACK * total || post > PLATEAU_SLACK * total) continue
+    if (!(pre <= PLATEAU_SLACK * total && post <= PLATEAU_SLACK * total)) continue
     let spread = 0
     for (let i = s; i < e; i++) {
       const di = i - centre

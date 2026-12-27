@@ -190,13 +190,14 @@ const NEIGHBORS: readonly (readonly [number, number])[] = (() => {
  * the nearest mixture of the colors of the {@link MIX_INKS} regions most
  * frequent within two pixels of it (ties to the lower region; white joins them
  * when a neighbor is outside the mask, the ground a transparent pixel blends
- * with) nor as their overshoot, by more than {@link MIXTURE_TOLERANCE}; a pixel
- * with no neighbor of another region compares against nothing and votes. The
- * region is represented (1) when its votes reach `max(MIN_VOTES·scale²,
- * VOTE_SHARE·n)` — the same evidence at any resolution, counted in source
- * pixels for a supersampled image — or represented at its own scale (2) when
- * they reach `max(MIN_VOTES·scale², VOTE_REGION_SHARE·|r|)` only. `regionRgb`
- * holds each region's color, three per region.
+ * with) nor as their overshoot, by more than {@link MIXTURE_TOLERANCE}; a region
+ * within {@link CLAIM_TOLERANCE} of this one's color is another piece of its ink
+ * and is left out, and a pixel with no neighbor of another ink compares against
+ * nothing and votes. The region is represented (1) when its votes reach
+ * `max(MIN_VOTES·scale², VOTE_SHARE·n)` — the same evidence at any resolution,
+ * counted in source pixels for a supersampled image — or represented at its own
+ * scale (2) when they reach `max(MIN_VOTES·scale², VOTE_REGION_SHARE·|r|)` only.
+ * `regionRgb` holds each region's color, three per region.
  * The result also carries each represented region's evidence: the mean color of
  * its voting pixels (encoded sRGB in [0, 1], three per region), the ink its
  * votes are for — a region that also holds blends of its rim has a mean color
@@ -220,6 +221,12 @@ export function representedRegions(
   const counts = new Int32Array(NEIGHBORS.length)
   const cols = new Float64Array((MIX_INKS + 1) * 3)
   const px = new Float64Array(3)
+  const sameInk = (a: number, b: number): boolean => {
+    const dr = regionRgb[a * 3] - regionRgb[b * 3]
+    const dg = regionRgb[a * 3 + 1] - regionRgb[b * 3 + 1]
+    const db = regionRgb[a * 3 + 2] - regionRgb[b * 3 + 2]
+    return dr * dr + dg * dg + db * db < CLAIM_TOLERANCE * CLAIM_TOLERANCE
+  }
   for (let p = 0; p < n; p++) {
     const r = region[p]
     if (r < 0 || candidate[r] === 0) continue
@@ -242,6 +249,7 @@ export function representedRegions(
         outside = true
         continue
       }
+      if (sameInk(q, r)) continue
       let found = false
       for (let s = 0; s < k; s++) {
         if (ids[s] === q) {
