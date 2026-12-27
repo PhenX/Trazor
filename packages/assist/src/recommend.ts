@@ -110,12 +110,9 @@ const INK_TONE_LEVELS = 4
 /**
  * Speck floor for a tonal ink scan, in px². JPEG spreads a hairline over the
  * ink level and a gray one, so the tone count cuts it into fragments of a few
- * pixels each; a larger floor merges those fragments into the paper, and a
- * face's contour, a letter's stroke or a balloon's outline turns into dashes.
- * The few tone levels already keep the paper's texture to one level. Measured
- * on the ground-truth gate against a floor of 16: a pen-and-ink plate GMSD
- * 0.279 → 0.196, a newspaper strip 0.241 → 0.147, a locomotive drawing
- * 0.226 → 0.191.
+ * pixels each: merged into the paper, they leave a face's contour, a letter's
+ * stroke or a balloon's outline in dashes. The few tone levels already keep the
+ * paper's texture to one level.
  */
 const INK_TONE_MIN_REGION = 4
 
@@ -125,22 +122,12 @@ const PIXEL_PALETTE_MAX = 64
 const PIXEL_PALETTE_COUNTED = 256
 /**
  * Most region corners (`pixelCorners`) and most pixels a canvas that reads as
- * pixel art may hold and still be traced pixel by pixel. The pixel-art profile
- * traces at full size whatever the canvas, every corner a point of a path, and
- * memory follows the corners first: 1 to 2 GB a million (0.6 GB for the
- * 364 000 of a 1380 × 1380 tile map, traced in 2 s; 1.0 GB for the 398 000 of
- * 700 × 700 pixels of three-color noise), then the pixels, 16 to 25 MB a
- * million (0.6 GB for a tile map of 202 000 corners enlarged to 4096 × 4096,
- * the most pixels the engine works on anywhere: `SUPERSAMPLE_BUDGET_SIDE`),
- * then the length of the boundaries. Both bounds met at once take 0.8 GB on
- * the tile map and 1.1 GB on the noise, and the heaviest canvas found within
- * them, one-pixel rows of long dashes on 4096 × 4096, 1.5 GB; a 3072 × 3072
- * tile map of 1.6 million corners took 2 GB. An enlargement adds pixels and no
- * corner. The pixel art of the web corpus holds 127 000 corners at most (a
- * 640 × 480 isometric scene; an 832 × 1344 sprite sheet 118 000), and a small
- * canvas 16 129, the windows of 128 × 128 pixels, where its enlargement was
- * read right. Past either bound the canvas takes the route it would if it did
- * not read as pixel art, at that route's size.
+ * pixel art may hold and still be traced pixel by pixel, at its full size. They
+ * bound the memory: 1 to 2 GB a million corners, each a point of a path, and 16
+ * to 25 MB a million pixels, so a canvas at both bounds takes up to 1.5 GB. A
+ * full game screen holds some 130 000 corners and a 128 × 128 canvas 16 129 at
+ * most; an enlargement adds pixels and no corner. Past either bound the canvas
+ * takes the route, and the size, of one that does not read as pixel art.
  */
 const PIXEL_ART_MAX_CORNERS = 400_000
 const PIXEL_ART_MAX_PIXELS = SUPERSAMPLE_BUDGET_SIDE * SUPERSAMPLE_BUDGET_SIDE
@@ -295,11 +282,9 @@ const PAPER_GROUND_MIN_LIGHTNESS = 0.7
  * paper of at least `INK_PRINT_MIN_PAPER` (Oklab L), the darker ink of at most
  * `INK_PRINT_MAX_INK`, and the ink does not take over the page (mean lightness
  * above `INK_PRINT_MIN_LIGHTNESS`). A grayscale photograph spreads over many
- * tones, so its two dominant ones never cover that much. Such a print traced
- * as a photo splits each JPEG'd hairline over its 32 levels and drops the
- * pieces under its 10 px² floor; measured on the ground-truth gate on a
- * pen-and-ink cover, the tonal route moves GMSD 0.207 → 0.133 and missed edges
- * 0.695 → 0.469.
+ * tones, so its two dominant ones never cover that much. The photo profile's 32
+ * levels and 10 px² floor would split such a print's JPEG'd hairlines and drop
+ * the pieces.
  */
 const INK_PRINT_MIN_TWO_TONE = 0.75
 const INK_PRINT_MIN_PAPER = 0.95
@@ -465,14 +450,12 @@ function isCompressedFlat(a: ImageAnalysis): boolean {
 /**
  * A printed page scanned from paper — a newsprint comic, a colored print: busy
  * ink edges over fills with no exactly-flat pixel (paper grain, JPEG, a dot
- * screen) and no smooth ramp, in color. On the web corpus it is the seven
- * newsprint comic scans the photo rule takes and one colored calligraphy panel.
- * A photograph with smooth areas (sky, skin, a backdrop) fails the ramp bound
- * (`rampArea` 0.24–0.63), a painted film still at full size the edge bound
- * (0.07–0.11), digital art the flat bound. A busy photograph with no smooth
- * area (an albumen stereo view, a crowd, a cabinet card in its printed mount)
- * passes, as does a painted still scaled to half size; the smaller floor traces
- * those as well or a little better, for about 15% more path parameters.
+ * screen) and no smooth ramp, in color. A photograph with smooth areas (sky,
+ * skin, a backdrop) fails the ramp bound (`rampArea` 0.24–0.63), a painted film
+ * still at full size the edge bound (0.07–0.11), digital art the flat bound. A
+ * busy photograph with no smooth area (a crowd, foliage) passes, as does a
+ * painted still scaled to half size; the smaller floor serves those too, for
+ * more path parameters.
  */
 const PRINT_MAX_FLAT_DENSITY = 0.05
 const PRINT_MAX_RAMP_AREA = 0.08
@@ -482,9 +465,7 @@ const PRINT_MIN_EDGE_DENSITY = 0.15
  * merges a lettering stroke or a hatching line a pixel or two wide (soft from a
  * downscale) into the paper, so captions dissolve and frame rules break into
  * dashes. The bilateral denoise keeps the paper grain from coming back as
- * specks at this floor. Measured on the ground-truth gate over the seven
- * newsprint scans: ΔE00 5.29 → 5.02, GMSD 0.160 → 0.130, missed edges
- * 1.17 → 1.04, for 21% more path parameters.
+ * specks at this floor.
  */
 const PRINT_MIN_REGION = 4
 

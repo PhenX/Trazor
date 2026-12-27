@@ -875,13 +875,13 @@ const SOFT_STEP = 24
  * to 0.03; grain, a smooth gradient or a 256-color dither 0.11 and more), and
  * paint laid in regions of a few pixels — `PIXEL_GRID_MAX_REGION` samples a
  * region on average, or `PIXEL_GRID_MIN_FINE` of the grid in regions of
- * `FINE_REGION_MAX` samples or fewer. Measured on the web corpus: pixel art
- * reads a mean region of 2–49 or a fine share of 0.06–1; flat vector art
- * rendered 1024 px wide without anti-aliasing a mean region of 100 and more
- * and a fine share under 0.03, except dense art (a coat of arms: 31, 0.07).
- * Rendered 256 px wide or less, the shapes of such art are a few pixels across
- * and read as pixel art, which they then are. Sprites scattered over a large
- * plain background read like flat art and keep their route.
+ * `FINE_REGION_MAX` samples or fewer: pixel art reads a mean region of 2–49 or
+ * a fine share of 0.06–1, flat vector art rendered 1024 px wide without
+ * anti-aliasing a mean region of 100 and more and a fine share under 0.03,
+ * except dense art (a coat of arms: 31, 0.07). Rendered 256 px wide or less,
+ * the shapes of such art are a few pixels across and read as pixel art, which
+ * they then are. Sprites scattered over a large plain background read like flat
+ * art and keep their route.
  *
  * Not told apart: an aliased image in few colors whose speckle is not pixel
  * art — an image posterized to a few levels, or dithered between the far
@@ -909,22 +909,20 @@ const AA_MIN_BLEND = 0.4
  */
 const PIXEL_GRID_MAX_EDGE = 0.8
 /**
- * Widest edges under paint shaded pixel by pixel (`isShadedByPixel`): a sheet
- * of portraits whose every surface steps through its shades a pixel or two at
- * a time reads 0.84, wider than an outline though no pixel of it is a blend.
+ * Widest edges under paint shaded pixel by pixel (`isShadedByPixel`): surfaces
+ * that step through their shades a pixel or two at a time read up to 0.84, wider
+ * than an outline though no pixel of them is a blend.
  */
 const PIXEL_GRID_MAX_SHADED_EDGE = 0.86
 /**
  * Paint shaded pixel by pixel: at most `SHADED_MAX_REGION` samples a region on
  * average, at least `SHADED_MIN_FINE` of the grid in regions of
  * `FINE_REGION_MAX` samples or fewer, and at most one color in
- * `SHADED_PALETTE_PER_RIM` a rim color. The portraits read 6.5, 0.33 and no
- * rim color. An image dithered to a fixed palette is as fine, but half of its
- * colors and more exist only inside the dither's pattern and never fill a
- * flat corner. Of 94 palettized, dithered and posterized images with edges
- * this wide that pass every other test, 2 read as such paint. The measures
- * are taken over the whole grid: a sheet whose portraits stand apart on their
- * own ground (gutters of 8 pixels, a border) reads coarser and is not taken.
+ * `SHADED_PALETTE_PER_RIM` a rim color. An image dithered to a fixed palette is
+ * as fine, but half of its colors and more exist only inside the dither's
+ * pattern and never fill a flat corner. The measures are taken over the whole
+ * grid: a sheet whose sprites stand apart on their own ground (gutters of 8
+ * pixels, a border) reads coarser and is not taken.
  */
 const SHADED_MAX_REGION = 8
 const SHADED_MIN_FINE = 0.3
