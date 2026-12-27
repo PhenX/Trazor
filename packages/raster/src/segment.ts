@@ -502,7 +502,8 @@ export function toneModes(
  * across a transition of at most `SEAM_MAX_RISE` source pixels (along a row or
  * a column, from an exact pixel of one fill to the next exact pixel, of
  * another, the pixels between a quarter and three quarters of the way between
- * the two colors; the median over the marker), the marker becomes the
+ * the two colors; the median over the marker, its hard edges between two fills
+ * included), the marker becomes the
  * 4-connected components of the pixels within half `flatThreshold` of each
  * fill, each component with an exact pixel a marker. Its other pixels, the
  * seams and any shading, go back to the flood; a piece of them under
@@ -656,16 +657,19 @@ function splitExactFills(
   // How wide the transitions between the fills of each marker are: along every
   // row and column, from an exact pixel of one fill to the next exact pixel,
   // when that one is of another fill, the pixels between a quarter and three
-  // quarters of the way from the one color to the other.
+  // quarters of the way from the one color to the other. A hard edge, whose
+  // pixels no marker holds, counts where it is a seam; a wider stretch of such
+  // pixels, or one through a third color, says nothing of how the two meet.
   const rises: number[][] = Array.from({ length: slots }, () => [])
   const meet = (count: number, first: number, stride: number): void => {
     let from = first
     let fromFill = 0
     for (let k = 0, p = first; k < count; k++, p += stride) {
       const r = region[p]
-      // Two markers never touch, so a run ends where it leaves its marker.
-      if (r < 0 || slot[r] < 0 || fills[slot[r]].length === 0) fromFill = 0
-      if (r < 0 || grad[p] !== 0) continue
+      // No marker holds the pixels of a hard edge: a run goes on over them into the same marker.
+      if (r < 0) continue
+      if (slot[r] < 0 || fills[slot[r]].length === 0 || r !== region[from]) fromFill = 0
+      if (grad[p] !== 0) continue
       if (fill[p] === 0) {
         fromFill = 0
         continue
@@ -679,14 +683,21 @@ function splitExactFills(
         const dB = own[b + 2] - own[a + 2]
         const quarter = (dL * dL + dA * dA + dB * dB) / 4
         let rise = 0
+        let leaves = false
+        let strays = false
         for (let q = from + stride; q < p; q += stride) {
-          const along =
-            (ok[q * 3] - own[a]) * dL +
-            (ok[q * 3 + 1] - own[a + 1]) * dA +
-            (ok[q * 3 + 2] - own[a + 2]) * dB
+          const eL = ok[q * 3] - own[a]
+          const eA = ok[q * 3 + 1] - own[a + 1]
+          const eB = ok[q * 3 + 2] - own[a + 2]
+          const along = eL * dL + eA * dA + eB * dB
           if (along > quarter && along < 3 * quarter) rise++
+          if (region[q] >= 0) continue
+          leaves = true
+          // Further from the middle between the two colors than they lie apart: a third.
+          if (eL * eL + eA * eA + eB * eB - along + quarter > 4 * quarter) strays = true
         }
-        rises[slot[r]].push(rise)
+        // Over pixels no marker holds, the two fills meet at a hard edge or do not meet.
+        if (!leaves || (!strays && rise <= SEAM_MAX_RISE * scale)) rises[slot[r]].push(rise)
       }
       from = p
       fromFill = fill[p]

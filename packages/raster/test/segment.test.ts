@@ -393,13 +393,43 @@ describe('segmentRegions — region growing', () => {
 
   it('takes the wider width where two fills meet in as many wide places as narrow', () => {
     // The blues on either side of a black bar, joined through it by two
-    // bridges five rows high: one a seam, the other a ramp of nine pixels.
+    // bridges: a seam over five rows, the outer two hard against the bar, and a
+    // ramp of nine pixels over as many between its own outer two.
     const image = painted(140, 100, (x, y) => {
-      const r = y >= 20 && y < 25 ? 3 : y >= 70 && y < 75 ? 9 : -1
+      const r = y >= 20 && y < 25 ? 3 : y >= 70 && y < 77 ? 9 : -1
       if (x < 52 || x >= 82) return x >= 70 ? DEEP : PALE
       return r < 0 ? [0, 0, 0] : blend(PALE, DEEP, clamp01((x - 66 + r / 2) / (r + 1)))
     })
     expect(segmentRegions(image, SPLIT).paletteHex).toEqual(['#3c619d', '#000000'])
+  })
+
+  it('reads the hard edge of two fills joined through a slow ramp', () => {
+    // A square on its ground, joined to it by a ramp eight pixels wide over ten
+    // rows of its left side, and hard against it everywhere else.
+    const scene = (outline: number): ReturnType<typeof rasterOf> =>
+      painted(140, 120, (x, y) => {
+        const off = Math.max(40 - x, x - 99, 30 - y, y - 89)
+        if (off <= 0) return DEEP
+        if (x < 40 && y >= 50 && y < 60 && off <= 8) return blend(PALE, DEEP, (x - 31) / 9)
+        return off <= outline ? [0, 0, 0] : PALE
+      })
+    expect(segmentRegions(scene(0), SPLIT).paletteHex).toEqual(['#3c5a96', '#3c68a3'])
+    // Inside a black outline a pixel wide, open at the ramp, the two meet there alone.
+    expect(segmentRegions(scene(1), SPLIT).labels.count).toBe(2)
+  })
+
+  it('takes a wide stretch that no fill holds for no ramp', () => {
+    // The two blues meet across a seam over ten rows; elsewhere cells of two
+    // pixels, a little red and a little green, fill the ten pixels between them.
+    const image = painted(140, 100, (x, y) => {
+      if (y >= 45 && y < 55) return blend(PALE, DEEP, clamp01((x - 68) / 4))
+      if (x < 65 || x >= 75) return x < 70 ? PALE : DEEP
+      const [r, g, b] = blend(PALE, DEEP, 0.5)
+      return ((x >> 1) + (y >> 1)) % 2 === 0 ? [r + 14, g, b] : [r - 14, g, b]
+    })
+    const { paletteHex } = segmentRegions(image, SPLIT)
+    expect(paletteHex).toContain('#3c5a96')
+    expect(paletteHex).toContain('#3c68a3')
   })
 
   it('reads no fill in a tone that stands under the flat threshold from another', () => {
