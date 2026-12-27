@@ -978,7 +978,7 @@ export function closedPathToCommands(
 // observed coverage of a refined ring of any size over a window around each stub a sharp tip may have
 // left between two neighboring polygon vertices (at most 3.5 source px apart, turning 45° as one), by
 // the stub's first vertex: such a stub collapses into one tip unless its two corners render that window
-// closer by 0.05 px² (absolute difference, by source pixel) — past the geometric smoothing range, on a
+// closer by 0.1 px² (absolute difference, by source pixel) — past the geometric smoothing range, on a
 // ring with only two corners, only where the tip renders it closer by as much; `hidden` is 1 for each ring point a
 // `setback` moved, 0 for the others: a stub collapses into a tip only between two edges that show and
 // that meet near it, and only where the way to the tip crosses no other part of the ring.

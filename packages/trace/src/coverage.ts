@@ -162,48 +162,56 @@ function levelsOver(f: SignedField, x0: number, y0: number, w: number, h: number
   const levels = new Float32Array(w * h)
   /** The measured pixel each one is read by, -1 for none. */
   const by = new Int32Array(w * h)
-  let ring: number[] = []
+  let ring = new Int32Array(w * h)
+  let size = 0
   for (let p = 0; p < w * h; p++) {
     const x = x0 + (p % w)
     const y = y0 + Math.floor(p / w)
     levels[p] = f.at(x, y)
     const measured = !Number.isNaN(f.uncertainty?.(x, y) ?? 0)
     by[p] = measured ? p : -1
-    if (measured) ring.push(p)
+    if (measured) ring[size++] = p
   }
   if (!f.along) return levels
   /** The neighbor each pixel of the next ring is read by: the one furthest from the filled-in value. */
   const from = new Int32Array(w * h).fill(-1)
-  for (let r = 1; r <= EDGE_NEAR && ring.length > 0; r++) {
-    const next: number[] = []
-    for (const q of ring) {
+  let next = new Int32Array(w * h)
+  for (let r = 1; r <= EDGE_NEAR && size > 0; r++) {
+    let found = 0
+    for (let k = 0; k < size; k++) {
+      const q = ring[k]
       const x = q % w
       const y = (q - x) / w
       for (let ny = Math.max(0, y - 1); ny <= Math.min(h - 1, y + 1); ny++) {
         for (let nx = Math.max(0, x - 1); nx <= Math.min(w - 1, x + 1); nx++) {
           const p = ny * w + nx
           if (by[p] >= 0) continue
-          if (from[p] < 0) next.push(p)
+          if (from[p] < 0) next[found++] = p
           else if (Math.abs(levels[q] - levels[p]) <= Math.abs(levels[from[p]] - levels[p]))
             continue
           from[p] = q
         }
       }
     }
-    ring = []
-    for (const p of next) {
+    // Those read are the ring the next one is reached from.
+    size = 0
+    for (let k = 0; k < found; k++) {
+      const p = next[k]
       const at = by[from[p]]
       const most = Math.abs(levels[from[p]] - levels[p])
       from[p] = -1
-      const [x, y] = [x0 + (p % w), y0 + Math.floor(p / w)]
-      const [rx, ry] = [x0 + (at % w), y0 + Math.floor(at / w)]
+      const x = x0 + (p % w)
+      const y = y0 + Math.floor(p / w)
+      const rx = x0 + (at % w)
+      const ry = y0 + Math.floor(at / w)
       if (f.blends && !f.blends(x, y, rx, ry)) continue
       const level = f.along(x, y, rx, ry)
       if (Number.isNaN(level) || Math.abs(level - levels[p]) > most) continue
       by[p] = at
       levels[p] = level
-      ring.push(p)
+      next[size++] = p
     }
+    ;[ring, next] = [next, ring]
   }
   return levels
 }
