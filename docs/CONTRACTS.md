@@ -997,7 +997,8 @@ export interface TipCoverage {
 // The field read as the coverage of what a ring encloses (its sign taken from the ring's own edges, so a
 // hole's patch is the hole's coverage), over the ring's lattice box plus 2 px: `data[(y − y0)·w + x − x0]`
 // in [0, 1]; `weight` is 1 within 1.5 px of a sample the field moved off the lattice (a measured edge) and
-// 0 elsewhere.
+// 0 elsewhere. A pixel the field fills in (`uncertainty` NaN) up to 3 px from one it measured is read
+// `along` that one's two colors.
 export interface CoveragePatch {
   x0: number
   y0: number
@@ -1015,7 +1016,9 @@ export interface CoveragePatch {
 // threshold — so a caller may compute it once and re-fit it many times.
 // With a field, whose size is the image's, an edge of the polygon that runs along a side of the image
 // beside pixels covered whole (coverage 0.95 or more, or as much as the pixel inside where that is less)
-// lies on that side, and a vertex on it stays on it.
+// lies on that side, and a vertex on it stays on it. A side of the shape that meets such an edge runs
+// straight to it: the short edge that would lead from its line to the lattice point there is left out,
+// and `geom` meets the border where the polygon does.
 // `setback` (per ring point, with a field; see refineRingToField) sets an edge hidden under a sheet
 // painted above it back beneath the sheet; such a point is fitted no tighter than a lattice point and
 // stays out of the coverage patches. `scale` (working pixels per source pixel the ring will be fitted

@@ -25,22 +25,23 @@ export function coverageOf(path: readonly PathCommand[], size: number, scale = 1
 }
 
 /**
- * A square image of `size` px enlarged twice as an enlarged image is traced:
+ * A square image of `size` px enlarged `times` over as an enlarged image is traced:
  * Catmull-Rom along each axis, held between the two pixels a sample falls between.
  */
-export function doubled(image: ArrayLike<number>, size: number): Float64Array {
-  /** Double the rows of `from`, `width` pixels each, and turn the result on its side. */
+export function enlarged(image: ArrayLike<number>, size: number, times: number): Float64Array {
+  /** Stretch the rows of `from`, `width` pixels each, and turn the result on its side. */
   const alongRows = (from: ArrayLike<number>, width: number): Float64Array => {
     const rows = from.length / width
-    const out = new Float64Array(2 * from.length)
+    const out = new Float64Array(times * from.length)
     for (let y = 0; y < rows; y++) {
       const at = (x: number): number => from[y * width + Math.max(0, Math.min(width - 1, x))]
-      for (let x = 0; x < 2 * width; x++) {
-        // A sample lies a quarter of a pixel to either side of a pixel's center.
-        const near = x >> 1
-        const step = x % 2 === 0 ? -1 : 1
-        const [a, b, c, d] = [at(near - step), at(near), at(near + step), at(near + 2 * step)]
-        const value = (-9 * a + 111 * b + 29 * c - 3 * d) / 128
+      for (let x = 0; x < times * width; x++) {
+        const center = (x + 0.5) / times - 0.5
+        const near = Math.floor(center)
+        const t = center - near
+        const [a, b, c, d] = [at(near - 1), at(near), at(near + 1), at(near + 2)]
+        const value =
+          b + (t / 2) * (c - a + t * (2 * a - 5 * b + 4 * c - d + t * (3 * (b - c) + d - a)))
         out[x * rows + y] = Math.max(Math.min(b, c), Math.min(Math.max(b, c), value))
       }
     }

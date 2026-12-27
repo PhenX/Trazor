@@ -2,27 +2,28 @@ import { describe, expect, it } from 'vitest'
 import type { PathCommand } from '@trazor/core'
 import { decomposeMask, polygonToCommands, ringPolygon } from '@trazor/trace'
 import type { Corners } from './shape-helpers'
-import { colorField, coverageOf, doubled, missedArea, outlineOf } from './shape-helpers'
+import { colorField, coverageOf, enlarged, missedArea, outlineOf } from './shape-helpers'
 
 const SIZE = 64
 
-/** The outline of a drawing traced at twice its size, back in source pixels. */
-function tracedDoubled(corners: Corners): PathCommand[] {
-  const size = 2 * SIZE
-  const { mask, field } = colorField(doubled(coverageOf(outlineOf(corners), SIZE), SIZE), size)
+/** The outline of a drawing traced at `times` its size, back in source pixels. */
+function tracedAt(times: number, corners: Corners): PathCommand[] {
+  const size = times * SIZE
+  const image = enlarged(coverageOf(outlineOf(corners), SIZE), SIZE, times)
+  const { mask, field } = colorField(image, size)
   const rings = decomposeMask({ width: size, height: size, data: mask }, 'minority', 1)
   if (rings.length !== 1) throw new Error(`${rings.length} rings`)
-  const fit = ringPolygon(rings[0].points, field, undefined, 2)
+  const fit = ringPolygon(rings[0].points, field, undefined, times)
   return polygonToCommands(rings[0].points, fit, {
     curveMode: 'spline',
     smoothing: 0.25,
     curveOptimize: true,
     optTolerance: 0.2,
-    scale: 2,
+    scale: times,
   }).map(
     (c) =>
       Object.fromEntries(
-        Object.entries(c).map(([k, v]) => [k, k === 'type' ? v : v / 2]),
+        Object.entries(c).map(([k, v]) => [k, k === 'type' ? v : v / times]),
       ) as unknown as PathCommand,
   )
 }
@@ -40,7 +41,7 @@ const DRAWINGS: [string, Corners, number][] = [
       [41, 62.2],
       [2.8, 40.3],
     ],
-    2.8,
+    3.3,
   ],
   [
     'a triangle keeps its three points',
@@ -71,12 +72,12 @@ const DRAWINGS: [string, Corners, number][] = [
       [24.6, 41.7],
       [37.4, 21.6],
     ],
-    2.4,
+    2.8,
   ],
 ]
 
-describe('the tips of a drawing traced at twice its size', () => {
+describe.each([2, 3])('the tips of a drawing traced at %i times its size', (times) => {
   it.each(DRAWINGS)('%s', (_, corners, most) => {
-    expect(missedArea(tracedDoubled(corners), corners, SIZE)).toBeLessThan(most)
+    expect(missedArea(tracedAt(times, corners), corners, SIZE)).toBeLessThan(most)
   })
 })

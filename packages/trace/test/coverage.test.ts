@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { BinaryMask, GrayImage, PathCommand } from '@trazor/core'
 import { decomposeMask, ringPolygon } from '@trazor/trace'
 import { coverageWindows, pathCoverageError } from '../src/coverage'
+import { colorField, coverageOf } from './shape-helpers'
 
 /** Mask and centered area-coverage field (8×8 samples a pixel) of the region `inside` holds on. */
 function areaFieldOf(
@@ -80,6 +81,29 @@ describe('coverage patch of a refined ring', () => {
     expect(exact).toBeLessThan(0.02)
     expect(pathCoverageError(circlePath(20.6, 19.6, 6.2), patch)).toBeGreaterThan(10 * exact)
     expect(pathCoverageError(circlePath(20.3, 19.6, 5.9), patch)).toBeGreaterThan(10 * exact)
+  })
+
+  it('reads a faint pixel the field fills in between the colors of the edge near it', () => {
+    // A triangle whose tip fades out over four pixels past the last one its color wins.
+    const size = 40
+    const tip: PathCommand[] = [
+      { type: 'M', x: 3, y: 16 },
+      { type: 'L', x: 37, y: 20 },
+      { type: 'L', x: 3, y: 24 },
+      { type: 'Z' },
+    ]
+    const cover = coverageOf(tip, size)
+    const { mask, field } = colorField(cover, size)
+    const ring = decomposeMask({ width: size, height: size, data: mask }, 'minority', 1)[0].points
+    const closed = [...ring, ring[0], ring[1]]
+    const { geom } = ringPolygon(ring, field)!
+    const [patch] = coverageWindows(closed, geom, field, [[26, 14, 40, 26]])
+    // Clear of the tip's end the pixels are paper; the ones between show its coverage to a byte's rounding.
+    const read = (x: number): number => patch!.data[(20 - patch!.y0) * patch!.w + x - patch!.x0]
+    for (const x of [34, 35, 36]) {
+      expect(field.uncertainty!(x, 20)).toBeNaN()
+      expect(read(x)).toBeCloseTo(cover[20 * size + x], 2)
+    }
   })
 
   it('reads a window of a ring as its whole-ring patch reads the same pixels', () => {

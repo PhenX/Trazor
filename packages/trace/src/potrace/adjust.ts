@@ -7,7 +7,7 @@ import { addQuadForms, evalQuadForm, lineQuadForm, pointSlope } from './sums'
  * moves the point it meets the border at by more than half a pixel for a small
  * change of its slope.
  */
-const BORDER_SLIDE = 1
+export const BORDER_SLIDE = 1
 
 /**
  * Vertex adjustment (Selinger 2003, §2.3.1): each polygon vertex moves to the

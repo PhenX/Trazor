@@ -2,7 +2,7 @@ import type { BinaryMask, CurveMode, GrayImage, PathCommand, TurnPolicy } from '
 import { scalePathCommands, signedAreaFlat } from '@trazor/core'
 import { decomposeMask } from './crack'
 import type { CrackPath } from './crack'
-import { adjustVertices } from './potrace/adjust'
+import { BORDER_SLIDE, adjustVertices } from './potrace/adjust'
 import { optimalPolyline } from './potrace/polyfit'
 import {
   candidateStride,
@@ -15,7 +15,8 @@ import {
   tipWindows,
 } from './potrace/runfit'
 import type { TipCoverage } from './potrace/runfit'
-import { computeSums } from './potrace/sums'
+import { computeSums, pointSlope } from './potrace/sums'
+import type { PathSums } from './potrace/sums'
 import type { FlatPoints } from './paths'
 import { coveragePatch, coverageWindows } from './coverage'
 import type { CoveragePatch } from './coverage'
@@ -257,7 +258,8 @@ function borderReach(ring: FlatPoints, field: SignedField): Int32Array {
  *
  * With a `field`, the size of the image, an edge that runs along the image's border
  * lies on it (`borderReach`): one that ran aslant of it would show the color painted
- * beneath as a sliver between the two.
+ * beneath as a sliver between the two. A side that meets it there runs straight
+ * to it ({@link sidesToBorder}).
  *
  * It depends on the ring, the optional sub-pixel `field` and `setback` only —
  * never on smoothing, curve optimization or the corner threshold — so a caller
@@ -282,8 +284,8 @@ export function ringPolygon(
   ext.push(ring[0], ring[1])
 
   const furthest = field && borderReach(ring, signedFieldOf(field))
-  const vertexIdx = optimalPolyline(ext, furthest)
-  if (vertexIdx.length < 4) return null
+  const lattice = optimalPolyline(ext, furthest)
+  if (lattice.length < 4) return null
 
   // The optimal polygon picks vertices on the integer lattice (its straightness
   // analysis needs unit steps); sub-pixel refinement, searching along normals to
@@ -291,9 +293,19 @@ export function ringPolygon(
   // the run fitter's samples, so each fit tracks the true edge rather than the
   // staircase.
   const measured: number[] = []
-  const geom = field ? refineRingToField(ext, field, vertexIdx, setback, measured) : ext
+  const geom = field ? refineRingToField(ext, field, lattice, setback, measured) : ext
   const sums = computeSums(geom)
+  const vertexIdx = field ? sidesToBorder(ext, geom, sums, lattice, field) : lattice
   const polygon = adjustVertices(geom, sums, vertexIdx, true, field)
+  if (field) {
+    // The outline meets the border where its polygon does.
+    vertexIdx.forEach((v, k) => {
+      const [x, y] = [ext[v * 2], ext[v * 2 + 1]]
+      if (x > 0 && y > 0 && x < field.width && y < field.height) return
+      geom[v * 2] = polygon[k * 2]
+      geom[v * 2 + 1] = polygon[k * 2 + 1]
+    })
+  }
   // A ring a pixel wide — a hairline, a stroke's counter — has its two sides
   // inside the straightness tube of the same lines, and the least-squares
   // vertices draw them together until the polygon encloses a fraction of the
@@ -335,6 +347,70 @@ export function ringPolygon(
   })
   if (tips.length > 0) fit.tips = tips
   return fit
+}
+
+/** Most distance (px) from the line through a side at which a refined point lies on it. */
+const ON_SIDE = 0.25
+
+/**
+ * The polygon's `vertices` without the last bend of a side that runs straight into
+ * the image's border. The lattice point where the ring reaches the border lies up to
+ * a pixel off the side's line, so a short edge often leads from the line to it. The
+ * bend goes where the ring's points along that edge lie on the side's line (`ON_SIDE`,
+ * or half a pixel for one still on the lattice) and the line meets the border within
+ * `BORDER_SLIDE` of the lattice point.
+ *
+ * Only a side that meets an edge along the border runs on: two that meet at one
+ * point of it would close the ring to a line. The ring's first vertex stays.
+ */
+function sidesToBorder(
+  lattice: FlatPoints,
+  geom: FlatPoints,
+  sums: PathSums,
+  vertices: number[],
+  image: { width: number; height: number },
+): number[] {
+  const m = vertices.length - 1
+  /** The sides of the image that lattice point `i` lies on, one bit each. */
+  const borderOf = (i: number): number =>
+    (lattice[i * 2] <= 0 ? 1 : lattice[i * 2] >= image.width ? 2 : 0) |
+    (lattice[i * 2 + 1] <= 0 ? 4 : lattice[i * 2 + 1] >= image.height ? 8 : 0)
+  /** Whether the side from point `a` to `b` runs on to point `end`, over those from `first` to `last`. */
+  const runsOn = (a: number, b: number, end: number, first: number, last: number): boolean => {
+    const { cx, cy, dx, dy } = pointSlope(geom, sums, a, b)
+    const [ex, ey] = [lattice[end * 2], lattice[end * 2 + 1]]
+    const slide =
+      borderOf(end) < 4 ? cy + ((ex - cx) / dx) * dy - ey : cx + ((ey - cy) / dy) * dx - ex
+    if (!(Math.abs(slide) <= BORDER_SLIDE)) return false
+    const halfPixel = (Math.abs(dx) + Math.abs(dy)) / 2
+    for (let i = first; i <= last; i++) {
+      const moved = geom[i * 2] !== lattice[i * 2] || geom[i * 2 + 1] !== lattice[i * 2 + 1]
+      const off = Math.abs((geom[i * 2 + 1] - cy) * dx - (geom[i * 2] - cx) * dy)
+      if (off > (moved ? ON_SIDE : halfPixel)) return false
+    }
+    return true
+  }
+  const kept = vertices.map(() => true)
+  let left = m
+  for (let k = 0; k < m; k++) {
+    const border = borderOf(vertices[k])
+    if (border === 0) continue
+    for (const dir of [-1, 1]) {
+      const bend = (k + dir + m) % m
+      if (left === 3 || bend === 0 || !kept[bend] || borderOf(vertices[bend]) !== 0) continue
+      if ((borderOf(vertices[(k - dir + m) % m]) & border) === 0) continue
+      // Vertex 0 comes again as the last one, so points ascend along both edges.
+      const far = bend + dir
+      const end = dir < 0 && k === 0 ? m : k
+      const [from, to] = dir < 0 ? [far, bend] : [bend, far]
+      const first = dir < 0 ? vertices[bend] : vertices[end] + 1
+      const last = dir < 0 ? vertices[end] - 1 : vertices[bend]
+      if (!runsOn(vertices[from], vertices[to], vertices[end], first, last)) continue
+      kept[bend] = false
+      left--
+    }
+  }
+  return left === m ? vertices : vertices.filter((_, k) => kept[k])
 }
 
 /** `geom` with every set-back point returned to the lattice, so it reads as unmeasured. */

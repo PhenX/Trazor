@@ -1,3 +1,4 @@
+import { clamp } from '@trazor/core'
 import type { GrayImage, PathCommand } from '@trazor/core'
 import { longestStep } from './paths'
 import type { FlatPoints } from './paths'
@@ -41,6 +42,8 @@ const PATCH_MAX = 64
 const PATCH_MARGIN = 2
 /** Distance (px) from a measured sample within which a pixel's coverage is compared. */
 const PATCH_REACH = 1.5
+/** How far (px) from a measured pixel the soft edge of an enlarged drawing goes on. */
+const EDGE_NEAR = 3
 
 /**
  * The coverage patch of a lattice ring (integer pixel corners, unit steps,
@@ -147,6 +150,41 @@ function enclosedSign(ring: FlatPoints, f: SignedField): number {
 }
 
 /**
+ * What `f` reads over the `w` × `h` pixels from (`x0`, `y0`), in rows. A pixel away
+ * from the edge holds a value the field filled in: it is read between the two colors
+ * of the nearest one the field measured, `EDGE_NEAR` pixels away at most along either
+ * axis, so that the faint end of a tip still shows its ink.
+ */
+function levelsOver(f: SignedField, x0: number, y0: number, w: number, h: number): Float32Array {
+  const levels = new Float32Array(w * h)
+  const filled = new Uint8Array(w * h)
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      levels[y * w + x] = f.at(x0 + x, y0 + y)
+      if (Number.isNaN(f.uncertainty?.(x0 + x, y0 + y) ?? 0)) filled[y * w + x] = 1
+    }
+  }
+  if (!f.along) return levels
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (filled[y * w + x] === 0) continue
+      let nearest = Infinity
+      for (let ny = Math.max(0, y - EDGE_NEAR); ny <= Math.min(h - 1, y + EDGE_NEAR); ny++) {
+        for (let nx = Math.max(0, x - EDGE_NEAR); nx <= Math.min(w - 1, x + EDGE_NEAR); nx++) {
+          const away = (nx - x) * (nx - x) + (ny - y) * (ny - y)
+          if (away >= nearest || filled[ny * w + nx] === 1) continue
+          const level = f.along(x0 + x, y0 + y, x0 + nx, y0 + ny)
+          if (Number.isNaN(level)) continue
+          levels[y * w + x] = level
+          nearest = away
+        }
+      }
+    }
+  }
+  return levels
+}
+
+/**
  * The patch of the field over pixels `x0..x1` × `y0..y1` read with `sign`,
  * weighed near the samples of `geom` moved off the lattice `ring`; undefined
  * when none of them is. `longest` is the longest step between two samples: those
@@ -165,13 +203,6 @@ function patchOver(
 ): CoveragePatch | undefined {
   const w = x1 - x0
   const h = y1 - y0
-  const data = new Float32Array(w * h)
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const c = 0.5 + sign * f.at(x0 + x, y0 + y)
-      data[y * w + x] = c < 0 ? 0 : c > 1 ? 1 : c
-    }
-  }
   const weight = new Uint8Array(w * h)
   let measured = false
   const m = Math.min(ring.length >> 1, geom.length >> 1)
@@ -197,7 +228,9 @@ function patchOver(
       }
     }
   }
-  return measured ? { x0, y0, w, h, data, weight } : undefined
+  if (!measured) return undefined
+  const data = levelsOver(f, x0, y0, w, h).map((level) => clamp(0.5 + sign * level, 0, 1))
+  return { x0, y0, w, h, data, weight }
 }
 
 /** Sub-rows per pixel a path's coverage is integrated over (exact along each row). */

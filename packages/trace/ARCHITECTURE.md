@@ -157,7 +157,7 @@ precision) ≈ 8.5` at 512 px, a span admissible only when every sample lies wit
    little). The samples on a corner's anti-aliasing chamfer (`CORNER_CHAMFER`, reaching further along sharper
    corners) carry no weight, and a chamfer stub between two corners collapses into one corner (inkvec
    `adjust_vertices_at`, `sharpen_corners`) where the edges beyond it meet near it: between two edges that run side
-   by side it is the blunt end of a thin stroke. A cubic keeps its fit, re-pinned to the joins with its neighbours'
+   by side it is the blunt end of a thin stroke. A cubic keeps its fit, re-pinned to the joins with its neighbors'
    tangents (two cubics meeting smoothly share the data tangent at their join, so they stay G1). The refit falls back
    to the pinned DP fit where it would draw worse than it measured — an arc sweeping far longer than its samples, a
    cubic whose controls leave them or that, on its own end tangents too, strays more than a pixel from one of its

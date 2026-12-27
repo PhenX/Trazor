@@ -2500,7 +2500,7 @@ function modelTangent(
  * intersection at a corner, the tangent point or the crossing of a line and a
  * round at a smooth join — so a straight edge, a rounded corner or a sharp tip
  * lands where the drawing put it. A cubic keeps its fit, re-pinned to the joins
- * with its neighbours' tangents.
+ * with its neighbors' tangents.
  */
 function fitClosedRefit(
   geom: FlatPoints,

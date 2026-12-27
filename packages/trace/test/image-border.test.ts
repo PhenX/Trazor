@@ -111,7 +111,94 @@ const CUT_OFF: [string, Corners, number, number][] = [
   ],
 ]
 
+/** Strokes the border cuts off at both ends, on images of 64 px, and the area (px²) an outline of each may miss. */
+const STROKES: [string, Corners, number][] = [
+  [
+    'two pixels wide',
+    [
+      [25.35, 0],
+      [17.24, 64],
+      [15.17, 64],
+      [23.28, 0],
+    ],
+    4,
+  ],
+  [
+    'across a corner of the image',
+    [
+      [62.52, 0],
+      [0, 49.21],
+      [0, 39.96],
+      [50.77, 0],
+    ],
+    4,
+  ],
+  [
+    'nearly level',
+    [
+      [64, 60.24],
+      [0, 47.79],
+      [0, 42.19],
+      [64, 54.64],
+    ],
+    4,
+  ],
+]
+
 describe('an outline that meets the image border', () => {
+  it.each(STROKES)('runs straight to it: a stroke %s', (_, corners, most) => {
+    const { mask, field } = colorField(coverageOf(outlineOf(corners), 64), 64)
+    for (const smoothing of [0.25, 0.6, 1]) {
+      const outline = traced(mask, field, 64, 'spline', smoothing)
+      expect(missedArea(outline, corners, 64), `smoothing ${smoothing}`).toBeLessThan(most)
+    }
+  })
+
+  it('keeps the bend where the side would meet it far off, or is a curve', () => {
+    const stroke: Corners = [
+      [64, 20.4],
+      [0, 1.54],
+      [0, 0.65],
+      [0.19, 0],
+      [8.98, 0],
+      [64, 16.22],
+    ]
+    const disc = Array.from({ length: 180 }, (_, i): [number, number] => {
+      const a = (i * Math.PI) / 90
+      return [6.2 + 60 * Math.cos(a), 32 + 60 * Math.sin(a)]
+    })
+    for (const [corners, most] of [
+      [stroke, 5],
+      [disc, 3.5],
+    ] as const) {
+      const { mask, field } = colorField(coverageOf(outlineOf(corners), 64), 64)
+      expect(missedArea(traced(mask, field, 64, 'polygon', 0.25), corners, 64)).toBeLessThan(most)
+    }
+  })
+
+  it('keeps a bend just before it, and both sides of a stroke that end at one point of it', () => {
+    const bent: Corners = [
+      [0, 20],
+      [58, 20],
+      [64, 26],
+      [64, 50],
+      [0, 50],
+    ]
+    const stroke: Corners = [
+      [49.22, 64],
+      [38.03, 10.29],
+      [39.21, 10.04],
+      [50.45, 64],
+    ]
+    for (const [corners, most] of [
+      [bent, 4],
+      [stroke, 7],
+    ] as const) {
+      const { mask, field } = grayField(coverageOf(outlineOf(corners), 64), 64)
+      expect(missedArea(traced(mask, field, 64, 'spline', 0.25), corners, 64)).toBeLessThan(most)
+    }
+  })
+
   it.each(CUT_OFF)('is drawn where it is on a color edge: %s', (_, corners, size, most) => {
     const { mask, field } = colorField(coverageOf(outlineOf(corners), size), size)
     expect(missedArea(traced(mask, field, size, 'polygon', 0.75), corners, size)).toBeLessThan(most)
