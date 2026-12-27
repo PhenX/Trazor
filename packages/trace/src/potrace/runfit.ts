@@ -1143,6 +1143,16 @@ function spanSegments(
 const PRUNE_PATIENCE = 6
 
 /**
+ * Candidates of a span up to which positions are added between the polygon's
+ * vertices. The DP looks `reach` candidates ahead, and a noisy edge changes the
+ * sign of its curvature every two or three samples: with a candidate at every
+ * change, no segment spans enough of a long smooth outline to follow its curve.
+ */
+const MAX_CANDIDATES = 256
+/** Strides past the last candidate from which an added position is kept, whatever {@link MAX_CANDIDATES} leaves. */
+const ADDED_STRIDES = 3
+
+/**
  * Candidate breakpoint positions (into `pts`) for the DP over a span. The
  * optimal-polygon vertices `splits` are the DP's breakpoints (Selinger §2.2):
  * the DP merges across them — a rounded corner the polygon split into chords
@@ -1152,10 +1162,12 @@ const PRUNE_PATIENCE = 6
  * so a merge is fit to the dense boundary, not to the chords). A coarse stride
  * only subdivides a polygon edge long enough (`≥ stride` samples) to hide a bow,
  * where a large arc under a coarse polygon needs an interior breakpoint. Deduped
- * and sorted. All of them are candidates however long the span: a segment between
- * two candidates cuts across a vertex left out between them, and a long side
- * without one is a single segment, tilted by the samples at its ends. The DP looks
- * no farther ahead than `reach` candidates, so its cost grows with their number.
+ * and sorted. Every vertex is a candidate however long the span, since a segment
+ * between two candidates cuts across a vertex left out between them; the added
+ * positions are thinned evenly to what {@link MAX_CANDIDATES} leaves, but for
+ * those {@link ADDED_STRIDES} strides past the last candidate: a long side without
+ * any is a single segment, tilted by the samples at its ends, and thinning by
+ * number alone leaves few on a flat side, which has no sign changes.
  */
 function buildCandidates(
   pts: FlatPoints,
@@ -1172,14 +1184,28 @@ function buildCandidates(
   const base: number[] = []
   for (let i = 0; i <= last; i++) if (mark[i]) base.push(i)
   const inflect = curvatureBreaks(pts, last)
+  const extra = new Uint8Array(last + 1)
+  let added = 0
   let next = 0
   for (let g = 0; g + 1 < base.length; g++) {
     const lo = base[g]
     const hi = base[g + 1]
     while (next < inflect.length && inflect[next] <= lo) next++
     if (hi - lo < stride) continue
-    while (next < inflect.length && inflect[next] < hi) mark[inflect[next++]] = 1
-    for (let p = lo + stride; p < hi; p += stride) mark[p] = 1
+    while (next < inflect.length && inflect[next] < hi) extra[inflect[next++]] = 1
+    for (let p = lo + stride; p < hi; p += stride) extra[p] = 1
+  }
+  for (let i = 0; i <= last; i++) added += extra[i]
+  const share = Math.min(1, Math.max(0, MAX_CANDIDATES - base.length) / added)
+  let at = 0 // the last candidate
+  let seen = 0
+  for (let i = 0; i <= last; i++) {
+    if (extra[i]) {
+      seen++
+      const due = Math.floor(seen * share) > Math.floor((seen - 1) * share)
+      if (due || i - at >= ADDED_STRIDES * stride) mark[i] = 1
+    }
+    if (mark[i]) at = i
   }
   const cand: number[] = []
   for (let i = 0; i <= last; i++) if (mark[i]) cand.push(i)

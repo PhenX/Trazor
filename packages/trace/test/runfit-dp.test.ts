@@ -338,6 +338,32 @@ describe('run-fit dynamic program', () => {
     )
   })
 
+  it.each([110, 150])('keeps flat sides of %i px straight beside long noisy edges', (side) => {
+    // Ten sides, each followed by 240 px of ripples: a noisy edge offers far more
+    // places to end a segment than a side sampled exactly on its line.
+    const [ripples, period] = [240, 24]
+    const geom = [0, 0]
+    const vertices = [0]
+    for (let k = 0; k < 10; k++) {
+      const x0 = k * (side + ripples)
+      for (let i = 1; i <= side; i++) geom.push(x0 + i, i === side ? 0.7 : 0)
+      vertices.push(x0 + side)
+      for (let i = 1; i <= ripples; i++) {
+        const noise = 0.08 * Math.sin(i * i * 1.7 + k)
+        geom.push(x0 + side + i, 2 * Math.sin((2 * Math.PI * i) / period) + noise)
+        if (i % (period / 2) === period / 4) vertices.push(x0 + side + i)
+      }
+      vertices.push(x0 + side + ripples)
+    }
+    const path = onePiece(geom, vertices)
+    const off = path.filter(([x]) => {
+      const at = x % (side + ripples)
+      return at > 12 && at < side - 12
+    })
+    expect(off.length).toBeGreaterThan(50)
+    expect(Math.max(...off.map(([, y]) => Math.abs(y)))).toBeLessThan(0.2)
+  })
+
   it('pins no knot on a staircase corner held at the search’s reach', () => {
     // A soft wavy edge whose samples lie on it at 0.1 px, but for two staircase
     // corners left 1.1 and 1.3 px outside it and held at σ 1 px, as the

@@ -183,6 +183,15 @@ describe('illustration mode — a smooth outline has no kinks', () => {
     expect(worstDeviation(cmds, sd)).toBeLessThan(0.3)
   })
 
+  it('draws a large smooth outline in few arcs and lines', () => {
+    const sd = blob(500, 300)
+    const { mask, field } = fieldOf(1000, sd)
+    const cmds = trace(mask, field, 0.25)
+    expect(cmds.length).toBeLessThan(40)
+    expect(joinTurns(cmds).filter((t) => t > 2).length).toBeLessThan(10)
+    expect(worstDeviation(cmds, sd)).toBeLessThan(0.6)
+  })
+
   it('smooths an unrefined ring, staircase steps and all', () => {
     // No coverage field: the samples are the pixel lattice's staircase (σ 0.5),
     // whose one-pixel steps have no direction of their own to pin.

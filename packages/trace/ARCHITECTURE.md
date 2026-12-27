@@ -85,7 +85,8 @@ Implemented from Selinger 2003, clean-room. For one crack ring:
    inscribe-at-curves bias). This ports inkvec's stage 11 (`crates/inkvec-fit/{multimodel,curves,merge}.rs`) in a
    browser-fast form: rather than inkvec's DP over every point, the DP runs over a bounded candidate set — the
    optimal-polygon vertices (Selinger §2.2) as breakpoints, the discrete-curvature sign changes and a coarse stride inside
-   a long polygon edge — and over the O(k²) spans of that candidate graph picks the segmentation and the per-span model
+   a long polygon edge, thinned evenly to 256 candidates a run (a gap between two never reaches four strides) — and over the
+   O(k²) spans of that candidate graph picks the segmentation and the per-span model
    (line / circular arc / G1 cubic) jointly under `0.5·χ² + λ·params` (χ² weighted by per-point `1/σ²`, `λ = ln(extent /
 precision) ≈ 8.5` at 512 px, a span admissible only when every sample lies within `τ·σ`, `τ = 2` — inkvec's objective;
    an arc only when its radius is at least each interior sample's band, so a lattice corner held to a pixel never
