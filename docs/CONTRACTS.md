@@ -533,7 +533,8 @@ export function fitRegionGradients(
 - With `mergeSizeBias > 0`, two clean fills are judged on the means of their flat
   cores alone, whatever their sizes: they merge under 0.015 Oklab (the smaller
   of that and the near-duplicate floor), are consolidated under that or 1 ΔE00,
-  and one is not taken in on the distance its round began with. A clean fill is a
+  and neither one, nor any region with 64 source pixels of flat core, is taken in on
+  the distance its round began with. A clean fill is a
   region whose flat core speaks for it and holds at least 64 source pixels and a
   quarter of itself in exact pixels, all of a split marker's fill counting as
   exact:

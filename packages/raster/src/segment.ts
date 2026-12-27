@@ -2070,6 +2070,9 @@ function mergeRegions(
     unionPaint(a, b)
     return oklabDe00(mL[keep], mA[keep], mB[keep], paint[0], paint[1], paint[2]) >= SAME_INK_DE00
   }
+  // Whether a union of `a` and `b` takes a fill of the drawing into the larger
+  // of the two: a region with as much flat core as a clean fill holds.
+  const takesFill = (a: number, b: number): boolean => coreN[size[a] < size[b] ? a : b] >= minFill
   const union = (a: number, b: number): void => {
     // Fold the smaller into the larger (keep the dominant color id stable).
     const keep = size[a] >= size[b] ? a : b
@@ -2203,13 +2206,13 @@ function mergeRegions(
       // grown since: two alike fragments, one now part of a line and the other
       // of a fill. A union that leaves the larger side its color (a rim or a
       // speck folding into the region it borders) stands on that distance; one
-      // that would visibly repaint it, or that would take a clean fill in, must
-      // also pass on the regions as they are, where statistical region merging
-      // tests its predicate (Nock & Nielsen 2004).
+      // that would visibly repaint it, or that would take a fill in, must also
+      // pass on the regions as they are, where statistical region merging tests
+      // its predicate (Nock & Nielsen 2004).
       if (
         !small &&
         inkDelta(ra, rb) >= limit &&
-        (repaintsKept(ra, rb) || (sizeBias > 0 && clean(size[ra] < size[rb] ? ra : rb)))
+        (repaintsKept(ra, rb) || (sizeBias > 0 && takesFill(ra, rb)))
       ) {
         continue
       }

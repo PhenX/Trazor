@@ -1369,6 +1369,29 @@ describe('segmentRegions — size-aware merge (SRM)', () => {
     expect(core).toBeGreaterThan(200)
     expect(dark).toBe(core)
   })
+
+  it('never takes a fill in on the distance between two patches that joined it and its ground', () => {
+    // A brown block on a slate ground, and against its side two patches of four
+    // pixels by three, shaded on the way from the one to the other. Each patch is
+    // a sliver and joins the color beside it, and the pair the two patches make,
+    // close as the round began, is by then the block and the ground. Grain of one
+    // level leaves the block hardly an exact pixel.
+    const brown = [120, 60, 55]
+    const slate = [50, 56, 58]
+    const shade = (t: number): number[] => slate.map((v, k) => v + (brown[k] - v) * t)
+    const seg = segmentRegions(
+      rasterOf(200, 110, (x, y) => {
+        let c = slate
+        if (x >= 60 && x < 80 && y >= 15 && y < 40) c = brown
+        if (y >= 24 && y < 27 && x >= 52 && x < 60) c = shade(x < 56 ? 0.35 : 0.65)
+        const grain = ((x * 7 + y * 13 + ((x * y) % 5)) % 3) - 1
+        return [c[0] + grain, c[1] + grain, c[2] + grain, 255]
+      }),
+      { ...ENGINE, minRegionArea: 16, keepVisibleColors: true },
+    )
+    const colorAt = (x: number, y: number): string => seg.paletteHex[seg.labels.data[y * 200 + x]]
+    expect([colorAt(70, 20), colorAt(5, 5)]).toEqual(['#783c37', '#32383a'])
+  })
 })
 
 /** Pixel coverage (8×8 samples) of a shape, as a blend of `ink` over `paper` per channel. */
