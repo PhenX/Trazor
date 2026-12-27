@@ -1,6 +1,8 @@
+import { signedAreaFlat } from '@trazor/core'
 import type { PathCommand } from '@trazor/core'
 import { pathCoverage, pathCoverageError } from '../coverage'
 import type { CoveragePatch } from '../coverage'
+import { longestStep } from '../paths'
 import type { FlatPoints } from '../paths'
 import { fitCubicSegment, refineParam } from '../fit'
 import type { Cubic } from '../fit'
@@ -70,9 +72,8 @@ export interface RunFitOptions {
   /**
    * The observed coverage around the stubs a sharp tip may have left between
    * two polygon vertices ({@link tipWindows}), by the stub's first vertex: a
-   * ring with only two corners collapses its stub into one tip only where this
-   * shows the tip, and so does a stroke end a chamfer stub wide whose tip is a
-   * guess ({@link bluntEnd}).
+   * stub collapses into one tip only where this does not show its two corners
+   * instead.
    */
   tips?: readonly TipCoverage[]
   /**
@@ -83,9 +84,16 @@ export interface RunFitOptions {
   hidden?: Uint8Array
 }
 
-/** The observed coverage around the stub from polygon vertex `vertex` to the next. */
-export interface TipCoverage {
+/** A stub a sharp tip may have left on a ring's polygon. */
+export interface TipStub {
+  /** The polygon vertex it starts at; it ends at the next. */
   vertex: number
+  /** Whether what it cuts off is a notch in what the ring encloses, not a tip of it. */
+  notch: boolean
+}
+
+/** The observed coverage around a stub. */
+export interface TipCoverage extends TipStub {
   patch: CoveragePatch
 }
 
@@ -299,6 +307,7 @@ export function fitClosedRuns(
   if (n < 3 || mv < 3) return null
   opts = scopeReach(opts)
   sigma = modeSigma(sigma, opts)
+  const crosses = ringCrossing(geom, n)
 
   // Corners among the polygon vertices, cyclically, read on the unadjusted
   // polygon (its lattice vertices on the refined ring): the vertex adjustment
@@ -391,7 +400,7 @@ export function fitClosedRuns(
   for (let i = 0; i < mv; i++) if (corner[i]) cornerVerts.push(i)
 
   if (geometricMode(opts)) {
-    const refit = fitClosedRefit(geom, sigma, vertices, polygon, cornerVerts, n, mv, opts)
+    const refit = fitClosedRefit(geom, sigma, vertices, polygon, cornerVerts, n, mv, crosses, opts)
     if (refit) return refit
   }
   const out: PathCommand[] = []
@@ -423,110 +432,58 @@ export function fitClosedRuns(
   // Runs corner → corner (cyclic). Each run's endpoints are the corner apexes,
   // pinned; the two runs meeting at a corner keep distinct tangents, so the
   // corner stays sharp.
-  const apexCache = new Map<number, [number, number]>()
-  // A sharp tip the anti-aliasing cut across comes out of the polygon as two
-  // corners joined by a stub a pixel or two long: both take the meeting point
-  // of the edges beyond the stub, and the stub's span drops out.
-  for (let c = 0; c < cornerVerts.length && cornerVerts.length > 2; c++) {
-    const hit = tipApex(geom, sigma, vertices, n, mv, cornerVerts, c, opts.hidden)
-    if (hit) {
-      apexCache.set(cornerVerts[c], hit)
-      apexCache.set(cornerVerts[(c + 1) % cornerVerts.length], hit)
-    }
-  }
+  const apexes = new Map<number, [number, number]>()
   const apex = (cv: number): [number, number] => {
-    const hit = apexCache.get(cv)
-    if (hit) return hit
-    const fallback: [number, number] = [polygon[cv * 2], polygon[cv * 2 + 1]]
-    const a = sharpApex(geom, sigma, vertices, n, mv, cv, fallback)
-    apexCache.set(cv, a)
-    return a
-  }
-  // The runs between the corners at `apexOf`'s apexes, their description added
-  // to `cost`. The run from corner `stub` to the next is a collapsed tip's stub
-  // and drops out; with no `stub`, so does any run whose two apexes coincide.
-  const cornerRuns = (
-    apexOf: (cv: number) => [number, number],
-    stub: number,
-    cost: number[],
-  ): PathCommand[] => {
-    const [x0, y0] = apexOf(cornerVerts[0])
-    const runs: PathCommand[] = [{ type: 'M', x: x0, y: y0 }]
-    for (let c = 0; c < cornerVerts.length; c++) {
-      const cvA = cornerVerts[c]
-      const cvB = cornerVerts[(c + 1) % cornerVerts.length]
-      const [ax, ay] = apexOf(cvA)
-      const [bx, by] = apexOf(cvB)
-      if (stub >= 0 ? c === stub : ax === bx && ay === by && cornerVerts.length > 1) continue
-      const { pts, sig, splits } = spanData(geom, sigma, vertices, n, mv, cvA, cvB)
-      pts[0] = ax
-      pts[1] = ay
-      pts[pts.length - 2] = bx
-      pts[pts.length - 1] = by
-      const t0 = forwardTangent(pts, 0)
-      const t1 = forwardTangent(pts, pts.length / 2 - 1)
-      emitSpanDP(runs, pts, sig, splits, t0, t1, opts, cost)
+    let at = apexes.get(cv)
+    if (!at) {
+      const fallback: [number, number] = [polygon[cv * 2], polygon[cv * 2 + 1]]
+      at = sharpApex(geom, sigma, vertices, n, mv, cv, crosses, fallback)
+      apexes.set(cv, at)
     }
-    runs.push({ type: 'Z' })
-    return runs
+    return at
   }
+  // A sharp tip the anti-aliasing cut across comes out of the polygon as two
+  // corners joined by a stub a pixel or two long: where the coverage observed
+  // around the stub shows the tip, both take the meeting point of the edges
+  // beyond the stub, and its span drops out. The tip has the benefit of the
+  // doubt, except on a ring with only two corners, which may as well be a round
+  // whose lattice polygon turns sharply at two vertices a stub apart.
+  const doubt = cornerVerts.length > 2 ? TIP_DOUBT : -TIP_DOUBT
+  const tips = cornerVerts.map((cvA, c): [number, number] | null => {
+    const tip = tipApex(geom, sigma, vertices, n, mv, cornerVerts, c, crosses, opts.hidden)
+    if (!tip) return null
+    const observed = opts.tips?.find((t) => t.vertex === cvA)
+    if (!observed) return doubt > 0 ? tip : null
+    const cvB = (cvA + 1) % mv
+    const at = (cv: number): [number, number] => [vx(cv), vy(cv)]
+    const outline = [at((cvA + mv - 1) % mv), apex(cvA), apex(cvB), at((cvB + 1) % mv)]
+    return tipMisfit(observed, outline, tip) <= doubt ? tip : null
+  })
+  tips.forEach((tip, c) => {
+    if (!tip) return
+    apexes.set(cornerVerts[c], tip)
+    apexes.set(cornerVerts[(c + 1) % cornerVerts.length], tip)
+  })
+  const [x0, y0] = apex(cornerVerts[0])
+  out.push({ type: 'M', x: x0, y: y0 })
   // The corner spans' description, priced to weigh a whole-ring primitive against.
-  let splitCost = [0]
-  out.push(...cornerRuns(apex, -1, splitCost))
-  // On a ring small enough for a whole-ring coverage patch, the end of a
-  // stroke no wider than a chamfer stub, whose tip comes from an edge too short
-  // to clear its chamfers and whose sides do not narrow towards it
-  // ({@link bluntEnd}), may as well be blunt: the anti-aliasing of its corners
-  // bends that edge's line to meet the other well past the pixels. Such a tip
-  // stays only where the coverage observed around the stub shows it, judged as
-  // on a ring with only two corners.
-  for (let c = 0; opts.coverage && c < cornerVerts.length && cornerVerts.length > 2; c++) {
+  const splitCost = [0]
+  for (let c = 0; c < cornerVerts.length; c++) {
     const cvA = cornerVerts[c]
     const cvB = cornerVerts[(c + 1) % cornerVerts.length]
-    const hit = apexCache.get(cvA)
-    if (!hit || apexCache.get(cvB) !== hit) continue
-    const window = opts.tips?.find((t) => t.vertex === cvA)?.patch
-    if (!window || !bluntEnd(geom, sigma, vertices, n, mv, cvA, cvB, hit)) continue
-    const cornerApex = (cv: number): [number, number] =>
-      sharpApex(geom, sigma, vertices, n, mv, cv, [polygon[cv * 2], polygon[cv * 2 + 1]])
-    const a = cornerApex(cvA)
-    const b = cornerApex(cvB)
-    const stubCost = [0]
-    const stubbed = cornerRuns((cv) => (cv === cvA ? a : cv === cvB ? b : apex(cv)), -1, stubCost)
-    const patch = withTipPixels(window, a, hit, b)
-    if (coverageMisfit(stubbed, patch) < coverageMisfit(out, patch)) {
-      apexCache.set(cvA, a)
-      apexCache.set(cvB, b)
-      out.length = 0
-      out.push(...stubbed)
-      splitCost = stubCost
-    }
+    const a = apex(cvA)
+    const b = apex(cvB)
+    if (a === tips[c] && b === tips[c]) continue
+    const { pts, sig, splits } = spanData(geom, sigma, vertices, n, mv, cvA, cvB)
+    pts[0] = a[0]
+    pts[1] = a[1]
+    pts[pts.length - 2] = b[0]
+    pts[pts.length - 1] = b[1]
+    const t0 = forwardTangent(pts, 0)
+    const t1 = forwardTangent(pts, pts.length / 2 - 1)
+    emitSpanDP(out, pts, sig, splits, t0, t1, opts, splitCost)
   }
-  // A ring with only two corners may as well be a round whose lattice polygon
-  // turns sharply at two vertices a stub apart, and the meeting point of the
-  // edges beyond them squares it off. The stub collapses into one tip only
-  // where the coverage observed around it shows the tip: the outline with the
-  // tip renders it closer than the one with the two corners, over the pixels
-  // near the measured edge and every pixel the tip reaches into
-  // ({@link coverageMisfit}).
-  for (let c = 0; c < cornerVerts.length && cornerVerts.length === 2; c++) {
-    const cvA = cornerVerts[c]
-    const cvB = cornerVerts[(c + 1) % 2]
-    const window = opts.tips?.find((t) => t.vertex === cvA)?.patch
-    if (!window) continue
-    const hit = tipApex(geom, sigma, vertices, n, mv, cornerVerts, c, opts.hidden)
-    if (!hit) continue
-    const tipOf = (cv: number): [number, number] => (cv === cvA || cv === cvB ? hit : apex(cv))
-    const tipCost = [0]
-    const tipped = cornerRuns(tipOf, c, tipCost)
-    const patch = withTipPixels(window, apex(cvA), hit, apex(cvB))
-    if (coverageMisfit(tipped, patch) < coverageMisfit(out, patch)) {
-      out.length = 0
-      out.push(...tipped)
-      splitCost = tipCost
-    }
-    break
-  }
+  out.push({ type: 'Z' })
   // Outside geometric mode a ring the corner rule cut up may still be one ellipse
   // or circle: a small round the lattice polygon renders as a few sharp turns.
   if (!geometricMode(opts) && measuredRing(sigma, n)) {
@@ -712,8 +669,10 @@ function edgeLine(
  * polygon edge no longer than CHAMFER_SPAN — the chamfer the anti-aliasing
  * cut across one sharp corner: the meeting point of the edge before the stub
  * and the edge after it, both fitted without their chamfer samples, when the
- * two turns agree, it lies within the corner allowance of the stub's middle
- * and both edges show ({@link edgeShows}). Otherwise null.
+ * two turns agree, it lies within the corner allowance of the stub's middle,
+ * the way to it from there crosses no other part of the ring (the notch between
+ * two strokes stops short of the far side of the stem they leave) and both edges
+ * show ({@link edgeShows}). Otherwise null.
  */
 function tipApex(
   geom: FlatPoints,
@@ -723,6 +682,7 @@ function tipApex(
   mv: number,
   cornerVerts: number[],
   c: number,
+  crosses: CrossesRing,
   hidden: Uint8Array | undefined,
 ): [number, number] | null {
   const cvA = cornerVerts[c]
@@ -757,7 +717,56 @@ function tipApex(
     0.5 + Math.min(3, CORNER_CHAMFER / Math.max(0.2, Math.sin(0.5 * (Math.PI - turn))))
   const mx = (ax + bx) / 2
   const my = (ay + by) / 2
-  return Math.hypot(hx - mx, hy - my) <= allowed ? [hx, hy] : null
+  if (Math.hypot(hx - mx, hy - my) > allowed) return null
+  return crosses(after, before, [mx, my], [hx, hy]) ? null : [hx, hy]
+}
+
+/**
+ * Whether the straight way from `a` to `b` crosses the ring between its samples
+ * `from` and `to`, followed forward.
+ */
+type CrossesRing = (
+  from: number,
+  to: number,
+  a: readonly [number, number],
+  b: readonly [number, number],
+) => boolean
+
+/**
+ * The {@link CrossesRing} test of the ring `geom` of `n` samples. It steps over
+ * the samples too far from the way to reach it.
+ */
+export function ringCrossing(geom: FlatPoints, n: number): CrossesRing {
+  const longest = longestStep(geom)
+  return (from, to, [ax, ay], [bx, by]) => {
+    const dx = bx - ax
+    const dy = by - ay
+    const length = Math.hypot(dx, dy)
+    const count = (to - from + n) % n
+    let k = 0
+    while (k < count) {
+      const i = (from + k) % n
+      const px = geom[i * 2] - ax
+      const py = geom[i * 2 + 1] - ay
+      const away = Math.hypot(px, py) - length
+      if (away > longest) {
+        k += Math.floor(away / longest)
+        continue
+      }
+      const j = (i + 1) % n
+      const qx = geom[j * 2] - ax
+      const qy = geom[j * 2 + 1] - ay
+      const side = dx * py - dy * px
+      const next = dx * qy - dy * qx
+      if (side > 0 !== next > 0) {
+        const t = side / (side - next)
+        const along = (px + t * (qx - px)) * dx + (py + t * (qy - py)) * dy
+        if (along >= 0 && along <= length * length) return true
+      }
+      k++
+    }
+    return false
+  }
 }
 
 /**
@@ -779,136 +788,37 @@ function edgeShows(
 /** Farthest (px) {@link tipApex} takes a tip from its stub's middle. */
 const TIP_APEX_MAX = 3.5
 
-/** Depths (px) behind a stub's middle at which {@link bluntEnd} reads the width of what ends there. */
-const END_DEPTHS = [0.5, 2]
-
-/** Farthest (px along the ring) {@link bluntEnd} follows each side of a stub back. */
-const END_SIDE_REACH = 6
-
 /**
- * Whether the tip `hit` that the chamfer stub between polygon vertices `cvA`
- * and `cvB` (the next one) collapses into is a guess on a blunt stroke end:
- * the edge before the stub or the edge after it is too short to leave
- * EDGE_MIN_SAMPLES off its chamfers and bends away at its far vertex by half a
- * corner's turn — a piece of a rounded end, not of a straight side whose line
- * it would continue — while the shape behind the stub is no wider than a
- * chamfer stub can span (CHAMFER_SPAN) and widens away from it less than half
- * as fast as the two edges meeting at `hit` do: its sides do not converge to
- * that tip.
- */
-function bluntEnd(
-  geom: FlatPoints,
-  sigma: number[],
-  vertices: number[],
-  n: number,
-  mv: number,
-  cvA: number,
-  cvB: number,
-  hit: [number, number],
-): boolean {
-  const v = (i: number): number => vertices[(i + 2 * mv) % mv]
-  // The edge from polygon vertex `from` to the next, bending at `far` (one of
-  // its ends) between it and the edge to `beyond`.
-  const bends = (from: number, far: number, beyond: number): boolean =>
-    edgeSamples(geom, v(from), v(from + 1), n, true).length < EDGE_MIN_SAMPLES &&
-    turnDeg(
-      geom[v(beyond) * 2],
-      geom[v(beyond) * 2 + 1],
-      geom[v(far) * 2],
-      geom[v(far) * 2 + 1],
-      geom[v(far === from ? from + 1 : from) * 2],
-      geom[v(far === from ? from + 1 : from) * 2 + 1],
-    ) >=
-      CORNER_TURN_DEG / 2
-  if (!bends(cvA - 1, cvA - 1, cvA - 2) && !bends(cvB, cvB + 1, cvB + 2)) return false
-  const lp = edgeLine(geom, sigma, vertices[(cvA - 1 + mv) % mv], vertices[cvA], n)
-  const ln = edgeLine(geom, sigma, vertices[cvB], vertices[(cvB + 1) % mv], n)
-  if (!lp || !ln) return false
-  const turn = Math.atan2(Math.abs(lp.dx * ln.dy - lp.dy * ln.dx), lp.dx * ln.dx + lp.dy * ln.dy)
-  const va = vertices[cvA]
-  const vb = vertices[cvB]
-  const mx = (geom[va * 2] + geom[vb * 2]) / 2
-  const my = (geom[va * 2 + 1] + geom[vb * 2 + 1]) / 2
-  const reach = Math.hypot(hit[0] - mx, hit[1] - my)
-  if (reach < 1e-9) return false
-  const ux = (hit[0] - mx) / reach
-  const uy = (hit[1] - my) / reach
-  const widths: number[] = []
-  for (const depth of END_DEPTHS) {
-    const px = mx - depth * ux
-    const py = my - depth * uy
-    const sa = sideCrossing(geom, n, va, -1, px, py, ux, uy)
-    const sb = sideCrossing(geom, n, vb, 1, px, py, ux, uy)
-    if (sa === null || sb === null) return false
-    widths.push(Math.abs(sa - sb))
-  }
-  const [near, far] = END_DEPTHS
-  const widening = (widths[1] - widths[0]) / (far - near)
-  return widths[0] <= CHAMFER_SPAN && widening < Math.tan(0.5 * (Math.PI - turn))
-}
-
-/**
- * Where the ring, followed from sample `start` one step `dir` at a time for at
- * most END_SIDE_REACH, first crosses the line through (`px`, `py`) normal to
- * (`ux`, `uy`): its offset along that line, or null.
- */
-function sideCrossing(
-  geom: FlatPoints,
-  n: number,
-  start: number,
-  dir: number,
-  px: number,
-  py: number,
-  ux: number,
-  uy: number,
-): number | null {
-  let i = start
-  let di = (geom[i * 2] - px) * ux + (geom[i * 2 + 1] - py) * uy
-  let travelled = 0
-  for (let k = 0; k < n && travelled <= END_SIDE_REACH; k++) {
-    const j = (i + dir + n) % n
-    const dj = (geom[j * 2] - px) * ux + (geom[j * 2 + 1] - py) * uy
-    if (di === 0 || di > 0 !== dj > 0) {
-      const t = di === dj ? 0 : di / (di - dj)
-      const x = geom[i * 2] + t * (geom[j * 2] - geom[i * 2])
-      const y = geom[i * 2 + 1] + t * (geom[j * 2 + 1] - geom[i * 2 + 1])
-      return (y - py) * ux - (x - px) * uy
-    }
-    travelled += Math.hypot(geom[j * 2] - geom[i * 2], geom[j * 2 + 1] - geom[i * 2 + 1])
-    i = j
-    di = dj
-  }
-  return null
-}
-
-/**
- * The windows (`[x0, y0, x1, y1]`, integer lattice corners) around each stub a
- * sharp tip may have left on a ring's optimal polygon, by the stub's first
- * vertex: two neighbouring vertices of `geom` (the refined ring on the working
- * grid, first point repeated last; `vertices` its optimal polygon's indices,
- * first repeated last) at most CHAMFER_SPAN apart that turn by at least
- * CORNER_TURN_DEG as one, read at the stub's middle as the corner rule reads a
- * chamfer pair. Each window reaches as far as a tip there may lie, plus the
- * pixels around it. `scale` is the working pixels per source pixel.
+ * The stubs a sharp tip may have left on a ring's optimal polygon, each with
+ * the window (`[x0, y0, x1, y1]`, integer lattice corners) around it: two
+ * neighbouring vertices of `geom` (the refined ring on the working grid, first
+ * point repeated last; `vertices` its optimal polygon's indices, first repeated
+ * last) at most TIP_SPAN apart that turn by at least CORNER_TURN_DEG as one,
+ * read at the stub's middle as the corner rule reads a chamfer pair. Each window
+ * reaches as far as a tip there may lie, plus the pixels around it. `scale` is
+ * the working pixels per source pixel.
  */
 export function tipWindows(
   geom: FlatPoints,
   vertices: number[],
   scale: number,
-): { vertex: number; box: number[] }[] {
+): (TipStub & { box: number[] })[] {
   const mv = vertices.length - 1
-  const out: { vertex: number; box: number[] }[] = []
+  const out: (TipStub & { box: number[] })[] = []
   if (mv < 4) return out
+  const area = signedAreaFlat(geom)
   const vx = (i: number): number => geom[vertices[(i + mv) % mv] * 2]
   const vy = (i: number): number => geom[vertices[(i + mv) % mv] * 2 + 1]
   const reach = TIP_APEX_MAX * scale + TIP_REACH + 1
   for (let i = 0; i < mv; i++) {
-    if (Math.hypot(vx(i + 1) - vx(i), vy(i + 1) - vy(i)) > CHAMFER_SPAN * scale) continue
+    if (Math.hypot(vx(i + 1) - vx(i), vy(i + 1) - vy(i)) > TIP_SPAN * scale) continue
     const mx = (vx(i) + vx(i + 1)) / 2
     const my = (vy(i) + vy(i + 1)) / 2
     if (turnDeg(vx(i - 1), vy(i - 1), mx, my, vx(i + 2), vy(i + 2)) < CORNER_TURN_DEG) continue
+    const cross = (mx - vx(i - 1)) * (vy(i + 2) - my) - (my - vy(i - 1)) * (vx(i + 2) - mx)
     out.push({
       vertex: i,
+      notch: cross > 0 !== area > 0,
       box: [
         Math.floor(mx - reach),
         Math.floor(my - reach),
@@ -920,45 +830,50 @@ export function tipWindows(
   return out
 }
 
-/**
- * `patch` with every pixel within the patch's comparison reach of the triangle
- * `a`, `h`, `b` (path units) weighed as well: the pixels a tip at `h` covers
- * that the corners at `a` and `b` leave out, which may lie beyond the reach of
- * any measured sample.
- */
-function withTipPixels(
-  patch: CoveragePatch,
-  a: [number, number],
-  h: [number, number],
-  b: [number, number],
-): CoveragePatch {
-  const unit = patch.unit ?? 1
-  const tri = [a, h, b].map(([x, y]) => [x * unit - patch.x0, y * unit - patch.y0])
-  const weight = patch.weight.slice()
-  const lo = (k: 0 | 1): number =>
-    Math.max(0, Math.floor(Math.min(tri[0][k], tri[1][k], tri[2][k]) - TIP_REACH))
-  const hi = (k: 0 | 1, size: number): number =>
-    Math.min(size - 1, Math.ceil(Math.max(tri[0][k], tri[1][k], tri[2][k]) + TIP_REACH))
-  for (let y = lo(1); y <= hi(1, patch.h); y++) {
-    for (let x = lo(0); x <= hi(0, patch.w); x++) {
-      if (triangleDistance(tri, x + 0.5, y + 0.5) <= TIP_REACH) weight[y * patch.w + x] = 1
-    }
-  }
-  return { ...patch, weight }
-}
+/** Difference (px²) in {@link tipMisfit} too small to tell a tip from the two corners of its stub. */
+const TIP_DOUBT = 0.1
+
+/** How far (px) {@link tipMisfit} draws the two edges back from the tip. */
+const TIP_SIDES = 12
 
 /**
- * Sum over the patch's weighted pixels of the absolute difference between the
- * coverage `cmds` renders and the observed coverage: a sliver drawn over
- * pixels that show none costs the area it covers.
+ * How much worse (px², absolute difference) the tip `tip` renders the observed
+ * coverage than the two corners of a chamfer stub it would replace. `outline`
+ * is the far end of the edge before the stub, the two corners and the far end of
+ * the edge after it. What ends at a stub may as well be blunt or round, and the
+ * meeting point of its edges then lies well past the pixels: the two edges
+ * meeting at the tip are weighed against the same edges joined by the stub, over
+ * the pixels around the triangle between them, where a sliver drawn over pixels
+ * that show none costs the area it covers.
  */
-function coverageMisfit(cmds: PathCommand[], patch: CoveragePatch): number {
-  const cover = pathCoverage(cmds, patch)
-  let misfit = 0
-  for (let i = 0; i < patch.w * patch.h; i++) {
-    if (patch.weight[i]) misfit += Math.abs(cover[i] - patch.data[i])
+function tipMisfit(
+  { patch, notch }: TipCoverage,
+  [before, a, b, after]: [number, number][],
+  tip: [number, number],
+): number {
+  const unit = patch.unit ?? 1
+  const back = ([x, y]: [number, number]): [number, number] => {
+    const k = TIP_SIDES / (Math.hypot(x - tip[0], y - tip[1]) || 1)
+    return [tip[0] + (x - tip[0]) * k, tip[1] + (y - tip[1]) * k]
   }
-  return misfit
+  const shape = (points: [number, number][]): Float64Array =>
+    pathCoverage(
+      points.map(([x, y], i): PathCommand => ({ type: i === 0 ? 'M' : 'L', x, y })),
+      patch,
+    )
+  const sharp = shape([back(before), tip, back(after)])
+  const cut = shape([back(before), a, b, back(after)])
+  const triangle = [a, tip, b].map(([x, y]) => [x * unit - patch.x0, y * unit - patch.y0])
+  let misfit = 0
+  for (let y = 0; y < patch.h; y++) {
+    for (let x = 0; x < patch.w; x++) {
+      const i = y * patch.w + x
+      if (sharp[i] === cut[i] || triangleDistance(triangle, x + 0.5, y + 0.5) > TIP_REACH) continue
+      const observed = notch ? 1 - patch.data[i] : patch.data[i]
+      misfit += Math.abs(sharp[i] - observed) - Math.abs(cut[i] - observed)
+    }
+  }
+  return misfit / (unit * unit)
 }
 
 /** Distance (patch px) from a tip's triangle within which a pixel's coverage is compared. */
@@ -991,7 +906,7 @@ function triangleDistance(tri: number[][], x: number, y: number): number {
  * adjust_vertices_at): the samples beside a corner lie on the anti-aliasing
  * chamfer, inside the true corner, so the edges — fitted without them — are
  * intersected. Accepted within an allowance that grows with the corner's
- * sharpness; otherwise `fallback`.
+ * sharpness, on this side of the rest of the ring; otherwise `fallback`.
  */
 function sharpApex(
   geom: FlatPoints,
@@ -1000,6 +915,7 @@ function sharpApex(
   n: number,
   mv: number,
   cv: number,
+  crosses: CrossesRing,
   fallback: [number, number],
 ): [number, number] {
   const vi = vertices[cv]
@@ -1019,8 +935,9 @@ function sharpApex(
     turn >= CORNER_TURN_MIN
       ? base + Math.min(3, CORNER_CHAMFER / Math.max(0.2, Math.sin(0.5 * (Math.PI - turn))))
       : base
-  if (Math.hypot(hx - geom[vi * 2], hy - geom[vi * 2 + 1]) <= allowed) return [hx, hy]
-  return fallback
+  const at: [number, number] = [geom[vi * 2], geom[vi * 2 + 1]]
+  if (Math.hypot(hx - at[0], hy - at[1]) > allowed) return fallback
+  return crosses(vn, vp, at, [hx, hy]) ? fallback : [hx, hy]
 }
 
 /**
@@ -1886,6 +1803,9 @@ interface RingSeg {
   sig: number[]
   a: number
   b: number
+  /** The ring samples it starts and ends at. */
+  from: number
+  to: number
   /** Whether the join at the segment's start is a corner (else smooth). */
   cornerStart: boolean
   /** Whether the segment is an edge the drawing shows ({@link edgeShows}). */
@@ -2465,35 +2385,44 @@ function intersectCircles(c1: Circle, c2: Circle, nx: number, ny: number): [numb
 /** Farthest a smooth join may move from its breakpoint sample (px). */
 const JOIN_REACH = 1
 
+/**
+ * Where the models on either side of a corner meet, within the chamfer
+ * allowance: two lines around the measured vertex, a round around the apex
+ * estimate. Otherwise null.
+ */
+function cornerMeeting(
+  prev: RingSeg,
+  next: RingSeg,
+  [qx, qy]: readonly [number, number],
+  [vx, vy]: readonly [number, number],
+): [number, number] | null {
+  if (prev.kind === 'line' && next.kind === 'line' && prev.line && next.line) {
+    const hit = intersectLines(prev.line, next.line)
+    const cross = prev.line.dx * next.line.dy - prev.line.dy * next.line.dx
+    const turn = Math.atan2(
+      Math.abs(cross),
+      prev.line.dx * next.line.dx + prev.line.dy * next.line.dy,
+    )
+    const allowed =
+      turn >= CORNER_TURN_MIN
+        ? 0.5 + Math.min(3, CORNER_CHAMFER / Math.max(0.2, Math.sin(0.5 * (Math.PI - turn))))
+        : 0.5
+    return hit && Math.hypot(hit[0] - vx, hit[1] - vy) <= allowed ? hit : null
+  }
+  let hit: [number, number] | null = null
+  if (prev.line && next.circle) hit = intersectLineCircle(prev.line, next.circle, qx, qy)
+  else if (prev.circle && next.line) hit = intersectLineCircle(next.line, prev.circle, qx, qy)
+  else if (prev.circle && next.circle) hit = intersectCircles(prev.circle, next.circle, qx, qy)
+  return hit && Math.hypot(hit[0] - qx, hit[1] - qy) <= 1.5 ? hit : null
+}
+
 /** The point where two consecutive segments meet, from their models. */
 function resolveJoin(prev: RingSeg, next: RingSeg, px: number, py: number): [number, number] {
   const near = (q: [number, number] | null, reach: number): q is [number, number] =>
     q !== null && Math.hypot(q[0] - px, q[1] - py) <= reach
   if (next.cornerStart) {
-    // A corner: where the two models meet, within the chamfer allowance.
-    const qx = next.apexX
-    const qy = next.apexY
-    let hit: [number, number] | null = null
-    let allowed = JOIN_REACH
-    if (prev.kind === 'line' && next.kind === 'line' && prev.line && next.line) {
-      hit = intersectLines(prev.line, next.line)
-      const cross = prev.line.dx * next.line.dy - prev.line.dy * next.line.dx
-      const turn = Math.atan2(
-        Math.abs(cross),
-        prev.line.dx * next.line.dx + prev.line.dy * next.line.dy,
-      )
-      allowed =
-        turn >= CORNER_TURN_MIN
-          ? 0.5 + Math.min(3, CORNER_CHAMFER / Math.max(0.2, Math.sin(0.5 * (Math.PI - turn))))
-          : 0.5
-      if (hit && Math.hypot(hit[0] - next.vertX, hit[1] - next.vertY) <= allowed) return hit
-      return [qx, qy]
-    }
-    if (prev.line && next.circle) hit = intersectLineCircle(prev.line, next.circle, qx, qy)
-    else if (prev.circle && next.line) hit = intersectLineCircle(next.line, prev.circle, qx, qy)
-    else if (prev.circle && next.circle) hit = intersectCircles(prev.circle, next.circle, qx, qy)
-    if (hit && Math.hypot(hit[0] - qx, hit[1] - qy) <= 1.5) return hit
-    return [qx, qy]
+    const { apexX, apexY, vertX, vertY } = next
+    return cornerMeeting(prev, next, [apexX, apexY], [vertX, vertY]) ?? [apexX, apexY]
   }
   // A smooth join: where the two models meet (lines crossing, a line tangent to
   // a round), near the sample. Where two lines or two rounds do not meet near
@@ -2573,6 +2502,7 @@ function fitClosedRefit(
   cornerVerts: number[],
   n: number,
   mv: number,
+  crosses: CrossesRing,
   opts: RunFitOptions,
 ): PathCommand[] | null {
   const segs: RingSeg[] = []
@@ -2590,14 +2520,15 @@ function fitClosedRefit(
       out.push({ type: 'Z' })
       return out
     }
-    for (const d of dp) segs.push(makeSeg(pts, sig, d, false, false, 0, 0, 0, 0, true))
+    for (const d of dp)
+      segs.push(makeSeg(pts, sig, d, d.a, d.b % n, false, false, 0, 0, 0, 0, true))
   } else {
     const apexCache = new Map<number, [number, number]>()
     const apexOf = (cv: number): [number, number] => {
       const hit = apexCache.get(cv)
       if (hit) return hit
       const fallback: [number, number] = [polygon[cv * 2], polygon[cv * 2 + 1]]
-      const a = sharpApex(geom, sigma, vertices, n, mv, cv, fallback)
+      const a = sharpApex(geom, sigma, vertices, n, mv, cv, crosses, fallback)
       apexCache.set(cv, a)
       return a
     }
@@ -2632,12 +2563,14 @@ function fitClosedRefit(
       const dp = spanSegments(pts, sig, splits, t0, t1, opts)
       const first = vertices[cvA]
       dp.forEach((d, k) => {
-        const shows = edgeShows(geom, opts.hidden, (first + d.a) % n, (first + d.b) % n, n)
-        segs.push(makeSeg(pts, sig, d, k === 0, true, ax, ay, vax, vay, shows))
+        const from = (first + d.a) % n
+        const to = (first + d.b) % n
+        const shows = edgeShows(geom, opts.hidden, from, to, n)
+        segs.push(makeSeg(pts, sig, d, from, to, k === 0, true, ax, ay, vax, vay, shows))
       })
     }
   }
-  collapseChamfers(segs)
+  collapseChamfers(geom, segs, vertices, crosses, opts.tips)
   const m = segs.length
   if (m === 0) return null
   // Joins: join[k] is where segment k starts (and segment k−1 ends).
@@ -2837,40 +2770,65 @@ function chamferRadius(geom: FlatPoints, vertices: number[], mv: number, cv: num
 /** Longest segment (px) between two corners still read as the chamfer of one corner. */
 const CHAMFER_SPAN = 2.5
 
+/** Longest (px) such a chamfer is between its polygon vertices: the corners estimated there may lie up to a pixel nearer to each other. */
+const TIP_SPAN = CHAMFER_SPAN + 1
+
 /**
  * A sharp corner the anti-aliasing cut across comes out of the polygon as two
  * corners joined by a stub a pixel or two long (a star's tip). The stub is
  * the chamfer, not an edge: drop it, and let its neighbours meet in one corner
  * at their intersection, estimated at the stub's midpoint — where both show
- * ({@link edgeShows}). Mutates `segs`.
+ * ({@link edgeShows}) and meet near it ({@link cornerMeeting}: the sides of a
+ * thin stroke do not, and the stub is its blunt end), the way there `crosses` no
+ * other part of the ring and the coverage observed around the stub (`tips`) does
+ * not show its two corners instead ({@link tipMisfit}). Mutates `segs`.
  */
-function collapseChamfers(segs: RingSeg[]): void {
-  for (let guard = 0; guard < segs.length && segs.length > 3; guard++) {
-    let hit = -1
-    for (let k = 0; k < segs.length; k++) {
-      const s = segs[k]
-      const nxt = segs[(k + 1) % segs.length]
-      if (!s.cornerStart || !nxt.cornerStart) continue
-      const ax = s.pts[s.a * 2]
-      const ay = s.pts[s.a * 2 + 1]
-      const bx = s.pts[s.b * 2]
-      const by = s.pts[s.b * 2 + 1]
-      if (Math.hypot(bx - ax, by - ay) > CHAMFER_SPAN) continue
-      const prev = segs[(k - 1 + segs.length) % segs.length]
-      if (!prev.line && !prev.circle) continue
-      if (!nxt.line && !nxt.circle) continue
-      if (!prev.shows || !nxt.shows) continue
-      hit = k
-      break
+function collapseChamfers(
+  geom: FlatPoints,
+  segs: RingSeg[],
+  vertices: number[],
+  crosses: CrossesRing,
+  tips: readonly TipCoverage[] | undefined,
+): void {
+  const at = (i: number): [number, number] => [geom[i * 2], geom[i * 2 + 1]]
+  let k = 0
+  while (k < segs.length && segs.length > 3) {
+    const s = segs[k]
+    const prev = segs[(k - 1 + segs.length) % segs.length]
+    const nxt = segs[(k + 1) % segs.length]
+    const ax = s.pts[s.a * 2]
+    const ay = s.pts[s.a * 2 + 1]
+    const bx = s.pts[s.b * 2]
+    const by = s.pts[s.b * 2 + 1]
+    const middle: [number, number] = [(ax + bx) / 2, (ay + by) / 2]
+    const stub = s.cornerStart && nxt.cornerStart && Math.hypot(bx - ax, by - ay) <= CHAMFER_SPAN
+    const modeled = (prev.line || prev.circle) && (nxt.line || nxt.circle)
+    if (!stub || !modeled || !prev.shows || !nxt.shows) {
+      k++
+      continue
     }
-    if (hit < 0) return
-    const s = segs[hit]
-    const nxt = segs[(hit + 1) % segs.length]
-    nxt.apexX = (s.pts[s.a * 2] + s.pts[s.b * 2]) / 2
-    nxt.apexY = (s.pts[s.a * 2 + 1] + s.pts[s.b * 2 + 1]) / 2
-    nxt.vertX = nxt.apexX
-    nxt.vertY = nxt.apexY
-    segs.splice(hit, 1)
+    const tip = cornerMeeting(prev, nxt, middle, middle)
+    const observed = tips?.find((t) => vertices[t.vertex] === s.from)
+    const corners: [number, number][] = [
+      [s.apexX, s.apexY],
+      [nxt.apexX, nxt.apexY],
+    ]
+    const outline = [at(prev.from), ...corners, at(nxt.to)]
+    if (
+      !tip ||
+      crosses(nxt.to, prev.from, middle, tip) ||
+      (observed && tipMisfit(observed, outline, tip) > TIP_DOUBT)
+    ) {
+      k++
+      continue
+    }
+    nxt.apexX = middle[0]
+    nxt.apexY = middle[1]
+    nxt.vertX = middle[0]
+    nxt.vertY = middle[1]
+    segs.splice(k, 1)
+    // The segments on either side of the stub have a new neighbour.
+    k = k === segs.length ? 0 : Math.max(0, k - 1)
   }
 }
 
@@ -2879,6 +2837,8 @@ function makeSeg(
   pts: FlatPoints,
   sig: number[],
   d: SegFit,
+  from: number,
+  to: number,
   cornerStart: boolean,
   spanHasCorners: boolean,
   apexX: number,
@@ -2910,6 +2870,8 @@ function makeSeg(
     sig,
     a: d.a,
     b: d.b,
+    from,
+    to,
     cornerStart,
     shows,
     apexX,

@@ -262,9 +262,9 @@ export function ringPolygon(
     windows.map((t) => t.box),
   )
   const tips: TipCoverage[] = []
-  windows.forEach((t, k) => {
+  windows.forEach(({ vertex, notch }, k) => {
     const patch = patches[k]
-    if (patch) tips.push({ vertex: t.vertex, patch })
+    if (patch) tips.push({ vertex, notch, patch })
   })
   if (tips.length > 0) fit.tips = tips
   return fit
@@ -334,7 +334,7 @@ export function polygonToCommands(
       coverage: fit.coverage && scale !== 1 ? { ...fit.coverage, unit: scale } : fit.coverage,
       tips:
         fit.tips && scale !== 1
-          ? fit.tips.map((t) => ({ vertex: t.vertex, patch: { ...t.patch, unit: scale } }))
+          ? fit.tips.map((t) => ({ ...t, patch: { ...t.patch, unit: scale } }))
           : fit.tips,
       hidden: fit.hidden,
     },

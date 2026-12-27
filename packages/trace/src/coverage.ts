@@ -1,4 +1,5 @@
 import type { GrayImage, PathCommand } from '@trazor/core'
+import { longestStep } from './paths'
 import type { FlatPoints } from './paths'
 import { signedFieldOf } from './refine'
 import type { SignedField } from './refine'
@@ -73,7 +74,7 @@ export function coveragePatch(
   const x1 = Math.min(f.width, maxX + PATCH_MARGIN)
   const y1 = Math.min(f.height, maxY + PATCH_MARGIN)
   if (x1 - x0 <= 0 || y1 - y0 <= 0 || x1 - x0 > PATCH_MAX || y1 - y0 > PATCH_MAX) return undefined
-  return patchOver(ring, geom, f, enclosedSign(ring, f), x0, y0, x1, y1)
+  return patchOver(ring, geom, longestStep(geom), f, enclosedSign(ring, f), x0, y0, x1, y1)
 }
 
 /**
@@ -91,13 +92,14 @@ export function coverageWindows(
   const f = signedFieldOf(field)
   if (boxes.length === 0 || ring.length >> 1 < 4) return boxes.map(() => undefined)
   const sign = enclosedSign(ring, f)
+  const longest = longestStep(geom)
   return boxes.map(([bx0, by0, bx1, by1]) => {
     const x0 = Math.max(0, bx0)
     const y0 = Math.max(0, by0)
     const x1 = Math.min(f.width, bx1)
     const y1 = Math.min(f.height, by1)
     if (x1 - x0 <= 0 || y1 - y0 <= 0) return undefined
-    return patchOver(ring, geom, f, sign, x0, y0, x1, y1)
+    return patchOver(ring, geom, longest, f, sign, x0, y0, x1, y1)
   })
 }
 
@@ -147,11 +149,13 @@ function enclosedSign(ring: FlatPoints, f: SignedField): number {
 /**
  * The patch of the field over pixels `x0..x1` × `y0..y1` read with `sign`,
  * weighed near the samples of `geom` moved off the lattice `ring`; undefined
- * when none of them is.
+ * when none of them is. `longest` is the longest step between two samples: those
+ * too far from the window to reach it are stepped over.
  */
 function patchOver(
   ring: FlatPoints,
   geom: FlatPoints,
+  longest: number,
   f: SignedField,
   sign: number,
   x0: number,
@@ -174,6 +178,11 @@ function patchOver(
   for (let i = 0; i < m; i++) {
     const gx = geom[i * 2]
     const gy = geom[i * 2 + 1]
+    const away = Math.max(x0 - gx, gx - x1, y0 - gy, gy - y1) - PATCH_REACH
+    if (away > longest) {
+      i += Math.floor(away / longest) - 1
+      continue
+    }
     if (gx === ring[i * 2] && gy === ring[i * 2 + 1]) continue
     const lx = Math.max(0, Math.ceil(gx - PATCH_REACH - 0.5) - x0)
     const hx = Math.min(w - 1, Math.floor(gx + PATCH_REACH - 0.5) - x0)
@@ -221,14 +230,18 @@ export function pathCoverageError(cmds: readonly PathCommand[], patch: CoverageP
 export function pathCoverage(cmds: readonly PathCommand[], patch: CoveragePatch): Float64Array {
   const { x0, y0, w, h } = patch
   const unit = patch.unit ?? 1
-  // Edges (patch-relative), each subpath closed back on its start.
+  // Edges (patch-relative) that cross the patch's rows, each subpath closed back
+  // on its start.
   const edges: number[] = []
+  const top = y0 / unit
+  const bottom = (y0 + h) / unit
   let cx = 0
   let cy = 0
   let sx = 0
   let sy = 0
   const lineTo = (x: number, y: number): void => {
-    if (y !== cy) edges.push(cx * unit - x0, cy * unit - y0, x * unit - x0, y * unit - y0)
+    if (y !== cy && Math.max(y, cy) >= top && Math.min(y, cy) <= bottom)
+      edges.push(cx * unit - x0, cy * unit - y0, x * unit - x0, y * unit - y0)
     cx = x
     cy = y
   }

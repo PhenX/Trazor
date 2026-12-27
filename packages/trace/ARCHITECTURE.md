@@ -104,16 +104,15 @@ precision) ≈ 8.5` at 512 px, a span admissible only when every sample lies wit
    the unadjusted polygon) turning at least 45° (inkvec `CORNER_DEGREES`) that `cornerAt` also calls a corner, so
    `smoothing` keeps its say; two vertices a chamfer stub apart (≤ 2.5 px, the anti-aliasing's cut across one sharp
    corner, each turning part of the way) are judged as one vertex at the stub's middle, and take one apex where the
-   edges beyond the stub meet, the stub dropping out (`tipApex`). On a ring with only two corners the pair may as well
-   be the shoulders of a round the polygon cut short, which that apex would square off: the stub collapses there only
-   where the observed coverage over a window around it (`RingFit.tips`, kept by the polygon stage for each short polygon
-   edge that turns as a pair, `tipWindows`) is rendered closer by the outline with the tip than by the one with the two
-   corners, in absolute difference over the pixels near the measured edge and every pixel the tip reaches into (a
-   sliver drawn over pixels that show none costs the area it covers). The same judgement holds a tip on a ring small
-   enough for a whole-ring coverage patch when that tip is a guess on a blunt stroke end (`bluntEnd`): an edge beyond the
-   stub too short to keep three samples off its chamfers, bending away at its far vertex by half a corner's turn, on a
-   shape no wider than a chamfer stub where it ends, which widens away from the stub less than half as fast as the two
-   edges meeting at the tip — the converging sides of a numeral's blunt foot a pixel or two wide meet well past it.
+   edges beyond the stub meet, the stub dropping out (`tipApex`; `collapseChamfers` in the geometric refit) — unless
+   the way there crosses the ring's other side (`ringCrossing`), as from a notch into the thin stem it leaves, or the
+   image shows the two corners instead (`tipMisfit`). What ends at a stub may as well be blunt or round, and the meeting
+   point of its edges then lies well past the pixels: the edges meeting at the tip and the same edges joined by the stub
+   are both rendered over the coverage observed around the stub (`RingFit.tips`, kept by the polygon stage for each
+   short polygon edge that turns as a pair, `tipWindows`) and compared in absolute difference over the pixels around the
+   triangle between them, where a sliver drawn over pixels that show none costs the area it covers. The tip stands
+   unless it is 0.1 px² worse. Past the geometric range, on a ring with only two corners — which may be the shoulders of
+   a round the polygon cut short — it stands only where it is 0.1 px² better.
    The samples must turn there too:
    around a small round — a stroke's cap — the lattice polygon turns ~45° at every vertex while the refined samples run
    smooth, and a corner there draws the cap as a pointed arch. So each side's tangent at the vertex is read from that
@@ -151,7 +150,8 @@ precision) ≈ 8.5` at 512 px, a span admissible only when every sample lies wit
    point of a line and a round; the sample itself where two lines or two rounds fail to meet near it (one of them is a
    short transition whose model says little). The samples on a corner's anti-aliasing chamfer (`CORNER_CHAMFER`,
    reaching further along sharper corners) carry no weight, and a chamfer stub between two corners collapses into one
-   corner (inkvec `adjust_vertices_at`, `sharpen_corners`). A cubic keeps its fit, re-pinned to the joins with its
+   corner (inkvec `adjust_vertices_at`, `sharpen_corners`) where the edges beyond it meet near it: between two edges
+   that run side by side it is the blunt end of a thin stroke. A cubic keeps its fit, re-pinned to the joins with its
    neighbours' tangents (two cubics meeting smoothly share the data tangent at their join, so they stay G1). The refit
    falls back to the pinned DP fit where it would draw worse than it measured — an arc sweeping far longer than its
    samples, a cubic whose controls leave them or that, on its own end tangents too, strays more than a pixel from one

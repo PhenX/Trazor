@@ -4,6 +4,19 @@ import type { PathCommand } from '@trazor/core'
 export type FlatPoints = number[]
 
 /**
+ * Longest step between two consecutive points of a polyline: a point farther
+ * than `k` times that from somewhere is more than `k` steps away from it.
+ */
+export function longestStep(points: FlatPoints): number {
+  let longest = 0
+  for (let i = 2; i + 1 < points.length; i += 2) {
+    const step = Math.hypot(points[i] - points[i - 2], points[i + 1] - points[i - 1])
+    if (step > longest) longest = step
+  }
+  return longest
+}
+
+/**
  * Reverse a command list produced by our tracers (single subpath starting with
  * M, optionally ending with Z). Curve control points swap roles.
  */

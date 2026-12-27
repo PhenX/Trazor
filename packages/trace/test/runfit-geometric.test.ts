@@ -117,6 +117,20 @@ describe('geometric mode — the drawing’s own lines, rounds and corners', () 
     }
   })
 
+  it.each([0, 20, 45])('keeps both blunt ends of a thin bar drawn at %i°', (degrees) => {
+    const along = [Math.cos((degrees * Math.PI) / 180), Math.sin((degrees * Math.PI) / 180)]
+    const corner = (u: number, v: number): [number, number] => [
+      40.3 + u * along[0] - v * along[1],
+      40.4 + u * along[1] + v * along[0],
+    ]
+    const corners = [corner(-25, -1), corner(25, -1), corner(25, 1), corner(-25, 1)]
+    const { mask, field } = fieldOf(80, polygonDistance(corners))
+    const pts = outline(trace(mask, field, GEOMETRIC))
+    for (const [x, y] of corners) {
+      expect(Math.min(...pts.map(([px, py]) => Math.hypot(px - x, py - y)))).toBeLessThan(0.75)
+    }
+  })
+
   it('keeps a stroke’s round caps round', () => {
     // A 10.6 px stroke with round caps, the width of an icon's 2-unit stroke
     // at 128 px: its lattice polygon turns ~45° at each vertex around a cap,

@@ -198,6 +198,19 @@ describe('illustration mode — a smooth outline has no kinks', () => {
     }
   })
 
+  it.each([
+    [20.2, 2.5, 32.7, 33],
+    [15.1, 3.3, 32.3, 32.1],
+    [18.8, 2.6, 32.5, 32.9],
+  ])('draws no point past the pixels of an oval known by them alone (%f × %f)', (...oval) => {
+    const [rx, ry, cx, cy] = oval
+    const { mask } = fieldOf(64, (x, y) => Math.hypot((x - cx) / rx, (y - cy) / ry) - 1)
+    const columns = Array.from(mask.data, (ink, i) => (ink === 1 ? i % 64 : 32))
+    const ends = trace(mask, undefined, ILLUSTRATION).flatMap((c) => ('x' in c ? [c.x] : []))
+    expect(Math.min(...ends)).toBeGreaterThan(Math.min(...columns) - 0.5)
+    expect(Math.max(...ends)).toBeLessThan(Math.max(...columns) + 1.5)
+  })
+
   it('keeps a straight edge of the drawing straight and its rounds on the drawing', () => {
     // A rounded rectangle: each side stays one line — a straight edge of the
     // drawing, not a chord across a curve, so the smoothing does not bend it —

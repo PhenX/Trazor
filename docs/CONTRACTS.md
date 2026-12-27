@@ -956,12 +956,12 @@ export function closedPathToCommands(
 // λ; `coverage` is the observed coverage around a refined ring at most 64 px across, which a
 // whole-ring circle or ellipse must render no worse than the fitted outline it replaces; `tips` is the
 // observed coverage of a refined ring of any size over a window around each stub a sharp tip may have
-// left between two neighbouring polygon vertices (at most 2.5 source px apart, turning 45° as one), by
-// the stub's first vertex: a ring with only two corners collapses such a stub into one tip only where
-// the outline with the tip renders that window closer (absolute difference) than the one with the two
-// corners, and so does a ring with a whole-ring `coverage` patch where its tip is a guess on a blunt
-// stroke end at most 2.5 source px wide; `hidden` is 1 for each ring point a `setback` moved, 0 for the
-// others: a stub collapses into a tip only between two edges that show.
+// left between two neighbouring polygon vertices (at most 3.5 source px apart, turning 45° as one), by
+// the stub's first vertex: such a stub collapses into one tip unless its two corners render that window
+// closer by 0.1 px² (absolute difference) — past the geometric smoothing range, on a ring with only two
+// corners, only where the tip renders it closer by as much; `hidden` is 1 for each ring point a
+// `setback` moved, 0 for the others: a stub collapses into a tip only between two edges that show and
+// that meet near it, and only where the way to the tip crosses no other part of the ring.
 export interface RingFit {
   polygon: FlatPoints
   geom: FlatPoints
@@ -975,6 +975,7 @@ export interface RingFit {
 }
 export interface TipCoverage {
   vertex: number // the stub runs from this polygon vertex to the next
+  notch: boolean // whether it cuts off a notch in what the ring encloses, not a tip of it
   patch: CoveragePatch
 }
 // The field read as the coverage of what a ring encloses (its sign taken from the ring's own edges, so a
