@@ -1111,6 +1111,108 @@ function twoBlocks(w: number, h: number): ReturnType<typeof rasterOf> {
   return rasterOf(w, h, (x) => (x < w / 2 ? CORAL : PINK))
 }
 
+describe('segmentRegions — a region without a flat core is painted the color of its inside', () => {
+  const FIELD = [240, 238, 230]
+  const RED = [178, 74, 62]
+  const GREEN = [60, 120, 70]
+  /**
+   * The color a grainy red patch on a pale field is painted: `w` × `h` pixels
+   * within a rim two pixels wide, the grain up to 12 levels and even over any
+   * five pixels in a row, in an image enlarged `scale` times. A bar two pixels
+   * high and `bar` long goes on from its right side and turns green on the way.
+   * Past the first `edge` pixels from its border, `pale` of the color is the
+   * field's.
+   */
+  const patch = (
+    w: number,
+    h: number,
+    { scale = 1, bar = 0, edge = 2, pale = 0 } = {},
+  ): number[] => {
+    const [left, top] = [16, 16]
+    const W = left + w + bar + 16
+    const H = top + h + 16
+    const image = painted(W, H, (x, y) => {
+      /** How far the middle of the pixel lies out of a box, negative inside it. */
+      const out = (x0: number, y0: number, x1: number, y1: number): number =>
+        Math.max(x0 - x - 0.5, x + 0.5 - x1, y0 - y - 0.5, y + 0.5 - y1)
+      const far = Math.min(
+        out(left, top, left + w, top + h),
+        out(left, H / 2 - 1, left + w + bar, H / 2 + 1),
+      )
+      const along = bar > 0 ? clamp01((x - left - w) / bar) : 0
+      const grain = (((x * 7 + y * 13) % 5) - 2) * 6
+      const ink = blend(blend(RED, GREEN, along), FIELD, far < -edge ? pale : 0)
+      return blend(
+        FIELD,
+        ink.map((c) => c + grain),
+        clamp01(0.5 - far / 2),
+      )
+    })
+    const seg = segmentRegions(upscaleImage(image, scale, true), {
+      mergeSizeBias: 0.8,
+      minRegionArea: 4 * scale * scale,
+      scale,
+    })
+    const middle = [left + (w >> 1), top + (h >> 1)].map((v) => v * scale)
+    const at = seg.labels.data[middle[1] * W * scale + middle[0]]
+    return Array.from(seg.paletteRgb.subarray(at * 3, at * 3 + 3))
+  }
+  const off = (color: number[], from = RED): number =>
+    Math.hypot(...color.map((c, k) => c - from[k]))
+
+  it.each([1, 2])('takes the mean of the pixels off its border (%i×)', (scale) => {
+    expect(off(patch(17, 15, { scale }))).toBeLessThan(2)
+  })
+
+  it.each([1, 2])('takes it over an ink read from its darkest pixels (%i×)', (scale) => {
+    expect(off(patch(12, 12, { scale }))).toBeLessThan(2)
+  })
+
+  it('leaves that ink to a region with less than a third of it off its border', () => {
+    expect(patch(6, 4)).toEqual(RED)
+    expect(patch(5, 4)[0]).toBeLessThan(RED[0] - 3)
+  })
+
+  it('leaves its mean to a patch whose inside is nearer to the field', () => {
+    // A red rim one pixel wide around a paler ground, one region.
+    const color = patch(16, 12, { edge: 1, pale: 0.35 })
+    expect(off(color, blend(RED, FIELD, 0.35))).toBeGreaterThan(5)
+  })
+
+  it.each([false, true])(
+    'weighs what is around it by their common border (turned: %s)',
+    (turned) => {
+      // The same rim and ground, 30 × 10 pixels: its long sides on the pale field,
+      // its ends on two dark ones.
+      const DARK = [30, 26, 40]
+      const ground = blend(RED, FIELD, 0.35)
+      const image = painted(60, 60, (x, y) => {
+        const [u, v] = turned ? [y, x] : [x, y]
+        const end = Math.min(u - 15, 44 - u)
+        const side = Math.min(v - 25, 34 - v)
+        const deep = Math.min(end, side)
+        const grain = (((x * 7 + y * 13) % 5) - 2) * 6
+        const ink = (deep < 1 ? RED : ground).map((c) => c + grain)
+        return blend(end < side || end < 0 ? DARK : FIELD, ink, clamp01(0.75 + deep / 2))
+      })
+      const seg = segmentRegions(image, { mergeSizeBias: 0.8, minRegionArea: 4 })
+      const at = seg.labels.data[30 * 60 + 30] * 3
+      expect(off(Array.from(seg.paletteRgb.subarray(at, at + 3)), ground)).toBeGreaterThan(5)
+    },
+  )
+
+  it('takes it over that ink a little nearer to the field, not much nearer', () => {
+    expect(off(patch(12, 12, { pale: 0.05 }), blend(RED, FIELD, 0.05))).toBeLessThan(5)
+    expect(off(patch(12, 12, { pale: 0.1 }))).toBeLessThan(5)
+  })
+
+  it('leaves its mean to a thin line with one wide place', () => {
+    // Nine pixels off the border: over a twentieth of the line, then under it.
+    expect(off(patch(5, 5, { bar: 100 }))).toBeLessThan(5)
+    expect(off(patch(5, 5, { bar: 150 }))).toBeGreaterThan(40)
+  })
+})
+
 describe('segmentRegions — a fill is painted the color most of its flat pixels carry', () => {
   const OPTS = { mergeSizeBias: 0.8, minRegionArea: 4 }
   const TEAL = [40, 150, 140]

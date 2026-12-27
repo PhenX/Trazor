@@ -54,8 +54,10 @@
  *      third fill leaves along an edge, the washed-out end of a line, a corner
  *      that pokes into the next fill, the border compression noise makes ragged
  *      between two near fills (`settleSoftEdges`).
- *   8. A fill most of whose flat pixels carry one color is painted that color,
- *      rather than the mean of its slight shades (`paintLeadColors`).
+ *   8. A region without a flat interior is painted the mean color of its inside,
+ *      clear of the blends along its border (`paintInsideColors`), and a fill
+ *      most of whose flat pixels carry one color that color, rather than the
+ *      mean of its slight shades (`paintLeadColors`).
  *
  * Deterministic: fixed scan and neighbor order throughout, priority-queue ties
  * broken by pixel index, merge candidates ordered by (ΔE, region ids). The
@@ -74,7 +76,7 @@ import type { BinaryMask, LabelMap, RasterImage } from '@trazor/core'
 import { toOklabBuffer } from './convert'
 import { dissolveBlendBands, returnSeamPixels } from './mixture'
 import { representedRegions } from './represent'
-import { settleSoftEdges } from './settle'
+import { allAround, settleSoftEdges } from './settle'
 import { unmixThinInks } from './unmix'
 
 export interface SegmentOptions {
@@ -1195,6 +1197,8 @@ export function segmentRegions(image: RasterImage, opts: SegmentOptions = {}): S
 
   // ---- Compact labels (first-appearance order) + palette ----
   const rootLabel = new Int32Array(regionCount).fill(-1)
+  // How many pixels of each label come from a region whose ink was unmixed.
+  const unmixedN = new Float64Array(regionCount)
   let count = 0
   const out = new Int32Array(n)
   for (let p = 0; p < n; p++) {
@@ -1210,15 +1214,19 @@ export function segmentRegions(image: RasterImage, opts: SegmentOptions = {}): S
       rootLabel[root] = lab
     }
     out[p] = lab
+    unmixedN[lab] += unmix.unmixed[r]
   }
   const labels: LabelMap = { width: w, height: h, data: out, count }
 
   const paletteRgb = new Uint8Array(count * 3)
   const paletteHex: string[] = new Array(count)
   const counts = new Uint32Array(count)
+  // The labels at least half of whose pixels come from such a region.
+  const inked = new Uint8Array(count)
   for (let r = 0; r < regionCount; r++) {
     const lab = rootLabel[parent[r]]
     if (lab < 0 || paletteHex[lab] !== undefined) continue
+    inked[lab] = unmixedN[lab] >= size[parent[r]] / 2 ? 1 : 0
     const [rr, gg, bb] = oklabToRgb(mL[parent[r]], mA[parent[r]], mB[parent[r]])
     const R = Math.round(rr * 255)
     const G = Math.round(gg * 255)
@@ -1237,10 +1245,92 @@ export function segmentRegions(image: RasterImage, opts: SegmentOptions = {}): S
   for (let p = 0; p < n; p++) {
     if (out[p] >= 0) counts[out[p]]++
   }
-  // ---- 8. A fill most of whose flat pixels carry one color is painted that color ----
+  // ---- 8. A region is painted the color of its inside, or the one its flat pixels carry ----
+  const seg: SegmentResult = { labels, paletteHex, paletteRgb, counts }
+  paintInsideColors(ok, seg, inked, grad, flatThreshold, scale)
   paintLeadColors(image.data, labels, grad, flatThreshold, paletteRgb, paletteHex, scale)
 
-  return compactLabels({ labels, paletteHex, paletteRgb, counts })
+  return compactLabels(seg)
+}
+
+/**
+ * Least share of a region its inside holds to stand for it over an ink unmixed
+ * from its rim, and how much nearer to the colors around it the inside may then
+ * be (Oklab): that ink is read from the region's most extreme pixels, which in a
+ * fill are the ends of its noise.
+ */
+const INSIDE_OVER_INK = 1 / 3
+const INK_OVERSHOOT = 0.03
+
+/**
+ * Paints each region without a speaking flat core the mean color of its inside,
+ * the pixels more than a source pixel from any other region: nearer to the
+ * border they are blended with the colors around it. The inside speaks for a
+ * region under the bounds a flat core does (`coreSpeaks`) — less of it is one
+ * wide place of a thin line — where it is no nearer to the colors around than
+ * the region's own color: the inside of a texture (small text, hatching) is the
+ * ground between its strokes. Over an unmixed ink (`inked`) it speaks from
+ * `INSIDE_OVER_INK` of the region, and up to `INK_OVERSHOOT` nearer.
+ */
+function paintInsideColors(
+  ok: Float32Array,
+  { labels, paletteRgb, paletteHex, counts }: SegmentResult,
+  inked: Uint8Array,
+  grad: Float32Array,
+  flatThreshold: number,
+  scale: number,
+): void {
+  const { width: w, data: out, count } = labels
+  const area = scale * scale
+  const flat = new Float64Array(count)
+  for (let p = 0; p < out.length; p++) {
+    if (out[p] >= 0 && grad[p] < flatThreshold) flat[out[p]]++
+  }
+  const inside = new Float64Array(count)
+  const sum = new Float64Array(count * 3)
+  const reach = Math.round(scale)
+  for (let p = 0; p < out.length; p++) {
+    const l = out[p]
+    if (l < 0 || coreSpeaks(flat[l], counts[l], area)) continue
+    if (!allAround(labels, p, reach, (q) => q === l)) continue
+    inside[l]++
+    for (let m = 0; m < 3; m++) sum[l * 3 + m] += ok[p * 3 + m]
+  }
+  const own = new Float64Array(count * 3)
+  for (let l = 0; l < count; l++) {
+    const [r, g, b] = paletteRgb.subarray(l * 3, l * 3 + 3)
+    own.set(rgbToOklab(r / 255, g / 255, b / 255), l * 3)
+  }
+  // The colors around each region, summed along its border.
+  const around = new Float64Array(count * 3)
+  const border = new Float64Array(count)
+  const meet = (a: number, b: number): void => {
+    if (a === b || a < 0 || b < 0) return
+    border[a]++
+    border[b]++
+    for (let m = 0; m < 3; m++) {
+      around[a * 3 + m] += own[b * 3 + m]
+      around[b * 3 + m] += own[a * 3 + m]
+    }
+  }
+  for (let p = 0; p < out.length; p++) {
+    if (p % w < w - 1) meet(out[p], out[p + 1])
+    if (p + w < out.length) meet(out[p], out[p + w])
+  }
+  for (let l = 0; l < count; l++) {
+    const size = inside[l]
+    if (!coreSpeaks(size, counts[l], area)) continue
+    if (inked[l] === 1 && size < INSIDE_OVER_INK * counts[l]) continue
+    const mean = [0, 1, 2].map((m) => sum[l * 3 + m] / size)
+    /** How far a color lies from the mean of those around the region. */
+    const apart = (color: ArrayLike<number>): number =>
+      Math.sqrt([0, 1, 2].reduce((t, m) => t + (color[m] - around[l * 3 + m] / border[l]) ** 2, 0))
+    const nearer = border[l] === 0 ? 0 : apart(own.subarray(l * 3, l * 3 + 3)) - apart(mean)
+    if (nearer > (inked[l] === 1 ? INK_OVERSHOOT : 0)) continue
+    const rgb = oklabToRgb(mean[0], mean[1], mean[2]).map((c) => Math.round(c * 255))
+    paletteRgb.set(rgb, l * 3)
+    paletteHex[l] = rgbToHex(rgb[0], rgb[1], rgb[2])
+  }
 }
 
 /**

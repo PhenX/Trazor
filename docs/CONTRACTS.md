@@ -581,10 +581,17 @@ export function fitRegionGradients(
   off their blends by over 1 % of that distance.
 
 - A region those steps empty is dropped and the labels renumbered in order, so they
-  stay compact. Last, a region more than half of whose flat pixels carry one color,
-  64 source pixels of it or more, is painted that color where it is under 1.5 ΔE00
-  from its own (`paintLeadColors`; Boyer & Moore 1981): a mean takes in the slight
-  shades of a fill. Regions painted one color end up one label.
+  stay compact. Last, the colors. A region without a speaking flat core is painted
+  the mean of its inside, the pixels over a source pixel from any other region, free
+  of the blends along its border (`paintInsideColors`): where the inside is as large
+  as a speaking flat core (4 source pixels, a twentieth of the region) and no nearer
+  to the colors around the region than its own color is — that of small text or
+  hatching is the ground between the strokes. Over an unmixed ink it takes a third
+  of the region, and may be up to 0.03 Oklab nearer. A region more than half of
+  whose flat pixels carry one color, 64 source pixels of it or more, is painted that
+  color where it is under 1.5 ΔE00 from its own (`paintLeadColors`; Boyer & Moore
+  1981): a mean takes in the slight shades of a fill. Regions painted one color end
+  up one label.
 - On an image enlarged `scale` times (supersampling), every size and width is
   read in source pixels — a flat core's minimum, the size-aware merge bound,
   the rescue's reach and rim allowance, a seam run, a blend band — so an
