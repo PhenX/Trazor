@@ -1907,7 +1907,7 @@ async function colorPipeline(
       const plan = stackPlanFor(
         labels,
         counts,
-        sheetReach(settings),
+        sheetReach(settings, planar !== undefined),
         paletteEntry,
         canCachePal ? cache : undefined,
       )
@@ -1960,7 +1960,7 @@ async function colorPipeline(
       const plan = stackPlanFor(
         labels,
         counts,
-        sheetReach(settings),
+        sheetReach(settings, planar !== undefined),
         paletteEntry,
         canCachePal ? cache : undefined,
       )
@@ -2016,7 +2016,7 @@ async function colorPipeline(
       const plan = stackPlanFor(
         labels,
         counts,
-        sheetReach(settings),
+        sheetReach(settings, planar !== undefined),
         paletteEntry,
         canCachePal ? cache : undefined,
       )
@@ -2121,13 +2121,13 @@ interface LayerStacking {
 }
 
 /**
- * How the stacked sheets are cut under these settings: whole where each color is
- * a sheet to produce and lay the others on (`groupByColor`), and where planar
- * geometry cuts its own from the faces and the plan only picks their base;
- * elsewhere each runs on under what lies on it.
+ * How the stacked sheets are cut: whole where each color is a sheet to produce and
+ * lay the others on (`groupByColor`), and where the sheets come from the faces of a
+ * planar map (`planar`) and the plan only picks their base; elsewhere each runs on
+ * under what lies on it.
  */
-function sheetReach(s: VectorizeSettings): SheetReach {
-  return { scale: s.supersample, whole: s.groupByColor || s.geometry === 'planar' }
+function sheetReach(s: VectorizeSettings, planar: boolean): SheetReach {
+  return { scale: s.supersample, whole: s.groupByColor || planar }
 }
 
 /**

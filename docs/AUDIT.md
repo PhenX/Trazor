@@ -49,9 +49,9 @@ The efficiency/interactivity tier is implemented on this branch. All items are b
   the preprocessed image and the quantized/cleaned label map when only trace settings change. **1.9× faster** on a
   trace-only re-run (673ms → 352ms), more on quantize-heavy inputs; disabled while an edge hint is present; five
   invalidation tests.
-- **E1 — incremental stacked layer masks** ✅ each layer's union mask is the previous minus the label that dropped out
-  (bucket once, peel per layer): O(k·n) rescan → O(n). Byte-identical (asserted against a full rescan); **layer-mask
-  build 543ms → 49ms at 2400×2400, k=48** (invisible on small images, where `traceMask` dominates).
+- **E1 — stacked layer masks without a rescan** ✅ the label map is split into its regions once and each layer's sheet is
+  filled from the regions it holds (`packages/engine/src/sheets.ts`), so a layer costs the pixels it covers rather than
+  a scan of the map (invisible on small images, where `traceMask` dominates).
 - **E5 — empty fit stage removed** ✅ curve fitting runs inside the trace stage; the zero-length fit stage and its
   progress-bar jump are gone (budget folded into trace).
 - **A9 — per-stroke centerline width** ✅ `traceCenterline` takes an optional chamfer `distanceField` and reports each

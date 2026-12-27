@@ -4,14 +4,13 @@
  * Layers paint back to front, and where two colors meet the one painted first
  * runs on beneath the other, so the edge they share cannot crack. It runs on
  * under all of a piece (a 4-connected region of one color) that lies on it, and
- * laps `LAP_PX` under one it only touches. A piece lies on the sheet that holds
- * at least half of its border with whatever is painted below it: black web lines
- * drawn across gray letters lie on the gray, and the cream rim their tips touch
- * stops just beneath the tips. The first color painted in a connected part of
- * the drawing runs on under all of that part, so where the fits of two edges
- * leave a gap it is that color that shows, not the page. An edge drawn beneath
- * another color's edge costs path data, and shows wherever the two fits of it
- * part; held to what lies on it, a sheet draws few such edges.
+ * laps up to `LAP_PX` under one it only touches, but for the tip of a line that
+ * ends at its side. A piece lies on the sheet that holds at least half of its
+ * border with whatever is painted below it: black web lines drawn across gray
+ * letters lie on the gray, and the cream rim their tips touch ends at the tips.
+ * The first color painted in a connected part of the drawing runs on under all of
+ * that part, so where the fits of two edges leave a gap it is that color that
+ * shows, not the page.
  */
 
 /** Share of a piece's border with what is painted below it that puts the piece on the sheet holding it. */
@@ -21,9 +20,15 @@ const LIES_ON = 0.5
  * and down): past the depth a hidden edge is set back by. The lap keeps to the
  * pixels at least as near the sheet as any edge of the piece the sheet would
  * show past, so its outline leaves that edge where the two meet, and runs down
- * the middle of a thin line.
+ * the middle of a thin line. Where fewer of the piece's pixels in a row touch the
+ * sheet than the lap is deep, and the side of the sheet they touch goes on past
+ * both ends of them ({@link sideGoesOn}), a line ends at that side: the lap would
+ * jut out of it, and there is none. Where that side ends with them, the sheet and
+ * the piece are parts of one line.
  */
 const LAP_PX = 4
+/** How far past the ends of a row of touching pixels the sheet is looked for (source px). */
+const SIDE_PAST = 2
 
 /** What one side of a pixel adds to the outline of a sheet it joins, by what `cut` holds across it. */
 const SIDE = [1, -1, 0]
@@ -279,10 +284,9 @@ export function fillSheet(s: StackSheets, layer: number, cut: Uint8Array): numbe
     laid[c] = sheet
   }
 
-  // The lap, marked 2: the pixels that still only touch the sheet, and the
-  // steps from them on into the pieces above.
-  let end = 0
-  for (let k = 0; k < touched; k++) if (cut[wave[k]] === 2) wave[end++] = wave[k]
+  // The lap, marked 2: the pixels that still only touch the sheet, but for the
+  // tips of lines, and the steps from them on into the pieces above.
+  let end = dropTips(s, cut, touched)
   if (end === 0) return outline
   const step = (q: number): void => {
     if (cut[q] !== 0 || piece[q] < 0 || level[piece[q]] <= layer) return
@@ -349,4 +353,91 @@ export function fillSheet(s: StackSheets, layer: number, cut: Uint8Array): numbe
   }
   for (let k = 0; k < end; k++) if (cut[wave[k]] === 2) cut[wave[k]] = 1
   return outline
+}
+
+/**
+ * Keep, among the first `count` pixels of `wave` still marked 2 in `cut`, those in
+ * runs (joined by a side or a corner) of `lap` pixels or more, or that the sheet
+ * ends with, and clear the mark of the others. The kept ones come first in
+ * `wave`, in their order; returns how many there are.
+ */
+function dropTips({ width, wave, lap, plan }: StackSheets, cut: Uint8Array, count: number): number {
+  const run: number[] = []
+  for (let k = 0; k < count; k++) {
+    if (cut[wave[k]] !== 2) continue
+    run.length = 0
+    run.push(wave[k])
+    cut[wave[k]] = 3
+    for (let i = 0; i < run.length; i++) {
+      const x = run[i] % width
+      const y = (run[i] - x) / width
+      const x1 = Math.min(width - 1, x + 1)
+      const last = Math.min(cut.length - 1, (y + 1) * width + x1)
+      for (let row = Math.max(0, y - 1) * width; row <= last; row += width) {
+        for (let q = row + Math.max(0, x - 1); q <= row + x1; q++) {
+          if (cut[q] !== 2) continue
+          cut[q] = 3
+          run.push(q)
+        }
+      }
+    }
+    if (run.length < lap && sideGoesOn(cut, width, run, plan.scale)) for (const p of run) cut[p] = 0
+  }
+  let kept = 0
+  for (let k = 0; k < count; k++) {
+    const p = wave[k]
+    if (cut[p] !== 3) continue
+    cut[p] = 2
+    wave[kept++] = p
+  }
+  return kept
+}
+
+/**
+ * Whether the side of the sheet (1 in `cut`) that the pixels of `run` touch goes
+ * on past both ends of them: `SIDE_PAST` farther along it, a source pixel into
+ * the sheet, lies the sheet or the outside of the image. True too where the sheet
+ * touches them from two opposite sides.
+ */
+function sideGoesOn(
+  cut: Uint8Array,
+  width: number,
+  run: readonly number[],
+  scale: number,
+): boolean {
+  const height = cut.length / width
+  // The middle of the run, and the way from it into the sheet.
+  let mx = 0
+  let my = 0
+  let ix = 0
+  let iy = 0
+  for (const p of run) {
+    const x = p % width
+    const y = (p - x) / width
+    mx += x / run.length
+    my += y / run.length
+    if (x > 0 && cut[p - 1] === 1) ix--
+    if (x < width - 1 && cut[p + 1] === 1) ix++
+    if (y > 0 && cut[p - width] === 1) iy--
+    if (y < height - 1 && cut[p + width] === 1) iy++
+  }
+  const length = Math.hypot(ix, iy)
+  if (length === 0) return true
+  ix /= length
+  iy /= length
+  // The ends of the run, along the side.
+  let first = 0
+  let last = 0
+  for (const p of run) {
+    const x = p % width
+    const along = ((p - x) / width - my) * ix - (x - mx) * iy
+    first = Math.min(first, along)
+    last = Math.max(last, along)
+  }
+  const holds = (along: number): boolean => {
+    const x = Math.round(mx + ix * scale - iy * along)
+    const y = Math.round(my + iy * scale + ix * along)
+    return x < 0 || y < 0 || x >= width || y >= height || cut[y * width + x] === 1
+  }
+  return holds(first - SIDE_PAST * scale) && holds(last + SIDE_PAST * scale)
 }

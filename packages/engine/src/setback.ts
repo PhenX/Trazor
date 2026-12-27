@@ -120,7 +120,7 @@ export function sheetSetback(
     hidden[i] = 1
     any = true
     // The inward normal: across the chord around the step, to the side of the
-    // walk the inside is on, or the step's own where the ring closes on itself.
+    // walk the inside is on.
     const from = (i - chord + n) % n
     const to = (j + chord) % n
     let nx = points[to * 2 + 1] - points[from * 2 + 1]
@@ -128,17 +128,11 @@ export function sheetSetback(
     const length = Math.hypot(nx, ny)
     const inX = side[i] * (ax - bx)
     const inY = side[i] * (ay - by)
-    if (length === 0) {
-      nx = inX
-      ny = inY
-    } else {
-      nx *= -side[i] / length
-      ny *= -side[i] / length
-    }
+    nx *= -side[i] / length
+    ny *= -side[i] / length
     // Half a pixel at a time from the edge, read just short of each mark so that
     // a mark on the far side of a pixel is still in it, along the line through
-    // the inside pixel's center: at the end of a pixel that juts out of the edge,
-    // a line from the step itself would run beside it.
+    // the inside pixel's center.
     const lean = 0.5 * (nx * inX + ny * inY)
     const ox = (aIn ? ax : bx) + 0.5 - lean * nx
     const oy = (aIn ? ay : by) + 0.5 - lean * ny

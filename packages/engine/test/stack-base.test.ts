@@ -131,14 +131,19 @@ describe('stacked base', () => {
         setPixel(img, x, y, r, g, b)
       }
     }
-    const base = async (geometry: 'classic' | 'planar'): Promise<string | undefined> => {
-      const settings = { mode: 'color' as const, paletteSize: 3, maxDimension: 0, geometry }
+    type Chain = 'classic' | 'planar'
+    const base = async (set: Chain, run?: Chain): Promise<string | undefined> => {
+      const settings = { mode: 'color' as const, paletteSize: 3, maxDimension: 0, geometry: set }
       const traced = await vectorize(img, normalizeSettings(settings), undefined, {
         withDocument: true,
+        geometry: run,
       })
       return traced.document?.shapes[0].fill?.toLowerCase()
     }
     expect(await base('planar')).toBe(paint.A[3])
     expect(await base('classic')).toBe(paint.C[3])
+    // The chain the run overrides the settings with is the one that counts.
+    expect(await base('classic', 'planar')).toBe(paint.A[3])
+    expect(await base('planar', 'classic')).toBe(paint.C[3])
   })
 })

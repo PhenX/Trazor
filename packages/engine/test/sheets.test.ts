@@ -64,6 +64,25 @@ function outlineOf(cut: Uint8Array, width: number): number {
   return sides
 }
 
+/** The most of `pixels` that hang together by their sides and corners. */
+function longestRun(pixels: number[], width: number): number {
+  const left = new Set(pixels)
+  let longest = 0
+  for (const from of pixels) {
+    if (!left.delete(from)) continue
+    const run = [from]
+    for (const p of run) {
+      for (const q of left) {
+        const across = Math.abs((q % width) - (p % width))
+        const down = Math.abs(Math.floor(q / width) - Math.floor(p / width))
+        if (across <= 1 && down <= 1 && left.delete(q)) run.push(q)
+      }
+    }
+    longest = Math.max(longest, run.length)
+  }
+  return longest
+}
+
 /** Overlapping random boxes of `count` labels, some of them unlabeled. */
 function scatter(seed: number, width: number, height: number, count: number): Int32Array {
   const random = mulberry32(seed)
@@ -85,25 +104,23 @@ describe('stacked sheets', () => {
   const LETTER = [
     'BBBBBBBBBBBBBBBBBB', //
     'RRRRRRFFFFFFFFFFFB',
+    'RRRRRRFFFFFFFFFFFB',
     'RRRRRRLLLLLLLLLLLB',
+    'RRRRRRFFFFFFFFFFFB',
     'RRRRRRFFFFFFFFFFFB',
     'BBBBBBBBBBBBBBBBBB',
   ]
 
-  it('runs on under what lies on it and stops just under what only touches it', () => {
+  it('runs on under what lies on it and ends where a line only touches it', () => {
     const { sheet } = drawn(LETTER, 'BFRL')
-    // The line lies on the fill, and the rim stops under its tip.
-    expect(sheet('R')).toEqual([
-      '..................',
-      '######............',
-      '#######...........',
-      '######............',
-      '..................',
-    ])
+    // The line lies on the fill, and the rim ends at its tip.
+    expect(sheet('R')).toEqual(LETTER.map((row) => row.replace(/[^R]/g, '.').replaceAll('R', '#')))
     // The rim lies on the backdrop: the fill stops under it.
     expect(sheet('F')).toEqual([
       '..................',
       '.....############.',
+      '....#############.',
+      '...##############.',
       '....#############.',
       '.....############.',
       '..................',
@@ -114,19 +131,136 @@ describe('stacked sheets', () => {
   it('returns the outline it draws, its laps included', () => {
     const { sheets, cut } = drawn(LETTER, 'BFRL')
     expect([0, 1, 2, 3].map((k) => fillSheet(sheets, k, cut))).toEqual([
-      2 * (18 + 5),
-      2 * (13 + 3),
-      2 * (7 + 3),
+      2 * (18 + 7),
+      2 * (14 + 5),
+      2 * (6 + 5),
       2 * (11 + 1),
     ])
   })
 
+  it('laps under an edge at least as long as the lap is deep', () => {
+    // D lies on the ground G, which holds more of its border than S.
+    const across = (rows: number) => {
+      const { sheet } = drawn(
+        Array.from({ length: rows }, (_, y) => (y > 0 ? 'SSSSDDDDDDDDG' : 'SSSSDDDDDDDGG')),
+        'GSD',
+      )
+      return sheet('S')
+    }
+    expect(across(3)).toEqual(Array(3).fill('####.........'))
+    expect(across(4)).toEqual(Array(4).fill('########.....'))
+  })
+
+  it('laps under the other part of a line however thin, where the line goes on in another color', () => {
+    // On the ground G a line three pixels wide, S to its middle and D from there.
+    const line = [
+      ...Array<string>(3).fill('GGGGGGGGGGGGGG'),
+      ...Array<string>(3).fill('GSSSSSSDDDDDDG'),
+      ...Array<string>(3).fill('GGGGGGGGGGGGGG'),
+    ]
+    const lapped = [
+      ...Array<string>(3).fill('..............'),
+      '.#######......',
+      '.########.....',
+      '.#######......',
+      ...Array<string>(3).fill('..............'),
+    ]
+    expect(drawn(line, 'GSD').sheet('S')).toEqual(lapped)
+    const across = (rows: readonly string[]): string[] =>
+      Array.from(rows[0], (_, x) => rows.map((row) => row[x]).join(''))
+    expect(drawn(across(line), 'GSD').sheet('S')).toEqual(across(lapped))
+  })
+
+  it('ends at the tip of a line on its side, wherever along the side the line ends', () => {
+    // D touches the side of S at three pixels, `from` rows from its end.
+    const rows = (from: number): string[] =>
+      Array.from({ length: 14 }, (_, y) =>
+        y > 10 ? 'GGGGGGGGGGGG' : `SSSS${y >= from && y < from + 3 ? 'DDDDDDD' : 'GGGGGGG'}G`,
+      )
+    const kept = (from: number): boolean =>
+      drawn(rows(from), 'GSD')
+        .sheet('S')
+        .every((row) => !row.startsWith('#####'))
+    // To the top the image ends, to the bottom the side.
+    expect([0, 1, 4, 6].map(kept)).toEqual([true, true, true, true])
+    expect([7, 8].map(kept)).toEqual([false, false])
+    // The same drawing at two working pixels a source pixel.
+    const twice = (from: number): boolean =>
+      drawn(
+        rows(from).flatMap((row) => Array<string>(2).fill(row.replace(/./g, '$&$&'))),
+        'GSD',
+        { scale: 2 },
+      )
+        .sheet('S')
+        .every((row) => !row.startsWith('#########'))
+    expect([4, 6].map(twice)).toEqual([true, true])
+    expect([7, 8].map(twice)).toEqual([false, false])
+  })
+
+  it('tells the end of a slanted line from the side of a slanted edge', () => {
+    // Down to the right run a line three pixels across, S and then D, and below
+    // the same corner an edge of S that a line of D ends at.
+    const steps = Array.from({ length: 24 }, (_, i) => i)
+    const slanted = (color: (along: number, across: number) => string): string[] =>
+      steps.map((y) => steps.map((x) => color(x + y - 23, x - y)).join(''))
+    const held = (rows: string[]): number =>
+      drawn(rows, 'GSD')
+        .sheet('S')
+        .reduce(
+          (sum, row, y) =>
+            sum + Array.from(row).filter((c, x) => c === '#' && rows[y][x] !== 'S').length,
+          0,
+        )
+    const line = (along: number, across: number): string =>
+      Math.abs(across) > 1 ? 'G' : along < 0 ? 'S' : 'D'
+    const edge = (along: number, across: number): string =>
+      along < 0 ? 'S' : Math.abs(across) > 1 ? 'G' : 'D'
+    expect(held(slanted(line))).toBeGreaterThan(2)
+    expect(held(slanted(edge))).toBe(0)
+  })
+
+  it('reads the length of an edge along its steps', () => {
+    const { sheet } = drawn(
+      [
+        'SDDDDDDDDDDG', //
+        'SSDDDDDDDGGG',
+        'SSSDDDDDDDDG',
+        'SSSSDDDDDGGG',
+      ],
+      'GSD',
+    )
+    expect(sheet('S')).toEqual([
+      '#####.......', //
+      '######......',
+      '#######.....',
+      '########....',
+    ])
+  })
+
   it('runs on under a piece it holds half the border of, and not under one it holds less of', () => {
-    // The strip D borders S on the left (two sides) and the ground G on the right.
-    const half = drawn(['SSDDDDDDDDDG', 'SSDDDDDDDDDG'], 'GSD')
-    expect(half.sheet('S')).toEqual(['###########.', '###########.'])
-    const less = drawn(['SSDDDDDDDDDG', 'SSDDDDDDDDGG'], 'GSD')
-    expect(less.sheet('S')).toEqual(['######......', '######......'])
+    // The strip D borders S on the left (eight sides) and the ground G on the right.
+    const strip = Array.from({ length: 7 }, () => 'SSDDDDDDDDDG')
+    const half = drawn([...strip, 'SSDDDDDDDDDG'], 'GSD')
+    expect(half.sheet('S')).toEqual(Array(8).fill('###########.'))
+    const less = drawn([...strip, 'SSDDDDDDDDGG'], 'GSD')
+    expect(less.sheet('S')).toEqual(Array(8).fill('######......'))
+  })
+
+  it('counts the sides of a piece against the page in its border', () => {
+    // D borders S on the left (four sides) and the page on the right.
+    const { sheet } = drawn(
+      [
+        'GSSDDDDDDDDD', //
+        'GSSDDDDDDDDD',
+        'GSSDDDDDDDDD',
+        'GSSDDDDDDD..',
+        'G...........',
+      ],
+      'GSD',
+    )
+    expect(sheet('S').map((row) => row.length - row.replaceAll('#', '').length)).toEqual([
+      6, 5, 4, 3, 0,
+    ])
   })
 
   it.each([
@@ -159,10 +293,16 @@ describe('stacked sheets', () => {
   })
 
   it('laps in source pixels', () => {
-    const { sheet } = drawn(['SSDDDDDDDDDDDDDDDDDDG', 'SSDDDDDDDDDDDDDDDDDGG'], 'GSD', {
-      scale: 2,
-    })
-    expect(sheet('S')).toEqual(['##########...........', '##########...........'])
+    const across = (rows: number) => {
+      const { sheet } = drawn(
+        Array.from({ length: rows }, (_, y) => `SS${'D'.repeat(y > 0 ? 18 : 17)}GG`.slice(0, 21)),
+        'GSD',
+        { scale: 2 },
+      )
+      return sheet('S')
+    }
+    expect(across(7)).toEqual(Array(7).fill('##...................'))
+    expect(across(8)).toEqual(Array(8).fill('##########...........'))
   })
 
   it('runs the first color painted in a part of the drawing on under all of that part', () => {
@@ -246,43 +386,49 @@ describe('stacked sheets', () => {
     ])
   })
 
-  it.each([1, 2, 3, 4, 5, 6])('covers every edge and nothing painted below it (map %i)', (seed) => {
-    const [width, height, count] = [48, 40, 6]
-    const stackLabels = scatter(seed, width, height, count)
-    const order = Array.from({ length: count }, (_, i) => i)
-    const plan = { stackLabels, labelCount: count, order, scale: 1 }
-    const laid = stackSheets({ ...plan, whole: false }, width)
-    const whole = stackSheets({ ...plan, whole: true }, width)
-    const cut = new Uint8Array(stackLabels.length)
-    const masks = order.map((k) => {
-      fillSheet(laid, k, cut)
-      return cut.slice()
-    })
-    for (const k of order) {
-      const all = reached(stackLabels, width, k)
-      const mask = masks[k]
-      // Pixels the sheet must hold and does not: the layer's own, and those
-      // painted above it that share a side with one.
-      const missing: number[] = []
-      // Pixels it holds that are painted below it, or that it does not reach.
-      const stray: number[] = []
-      stackLabels.forEach((l, p) => {
-        const x = p % width
-        const near = [x > 0 ? p - 1 : -1, x < width - 1 ? p + 1 : -1, p - width, p + width]
-        const edge = l > k && near.some((q) => stackLabels[q] === k)
-        if ((l === k || edge) && mask[p] === 0) missing.push(p)
-        if (mask[p] === 1 && all[p] === 0) stray.push(p)
+  it.each([1, 2, 3, 4, 5, 6])(
+    'covers its color and every edge of it, and nothing painted below it (map %i)',
+    (seed) => {
+      const [width, height, count] = [48, 40, 6]
+      const stackLabels = scatter(seed, width, height, count)
+      const order = Array.from({ length: count }, (_, i) => i)
+      const plan = { stackLabels, labelCount: count, order, scale: 1 }
+      const laid = stackSheets({ ...plan, whole: false }, width)
+      const whole = stackSheets({ ...plan, whole: true }, width)
+      const cut = new Uint8Array(stackLabels.length)
+      const masks = order.map((k) => {
+        fillSheet(laid, k, cut)
+        return cut.slice()
       })
-      expect({ missing, stray }).toEqual({ missing: [], stray: [] })
-      const outline = fillSheet(whole, k, cut)
-      expect(cut).toEqual(all)
-      expect(outline).toBe(outlineOf(all, width))
-    }
-    // The sheets come out the same whatever order they are filled in.
-    for (const k of order.toReversed()) {
-      const outline = fillSheet(laid, k, cut)
-      expect(cut).toEqual(masks[k])
-      expect(outline).toBe(outlineOf(cut, width))
-    }
-  })
+      for (const k of order) {
+        const all = reached(stackLabels, width, k)
+        const mask = masks[k]
+        // Pixels of the layer the sheet does not hold, and those painted above it
+        // that share a side with one and that it does not run on under.
+        const missing: number[] = []
+        const bare: number[] = []
+        // Pixels it holds that are painted below it, or that it does not reach.
+        const stray: number[] = []
+        stackLabels.forEach((l, p) => {
+          const x = p % width
+          const near = [x > 0 ? p - 1 : -1, x < width - 1 ? p + 1 : -1, p - width, p + width]
+          const edge = l > k && near.some((q) => stackLabels[q] === k)
+          if (l === k && mask[p] === 0) missing.push(p)
+          if (edge && mask[p] === 0) bare.push(p)
+          if (mask[p] === 1 && all[p] === 0) stray.push(p)
+        })
+        expect({ missing, stray }).toEqual({ missing: [], stray: [] })
+        expect(longestRun(bare, width)).toBeLessThan(4)
+        const outline = fillSheet(whole, k, cut)
+        expect(cut).toEqual(all)
+        expect(outline).toBe(outlineOf(all, width))
+      }
+      // The sheets come out the same whatever order they are filled in.
+      for (const k of order.toReversed()) {
+        const outline = fillSheet(laid, k, cut)
+        expect(cut).toEqual(masks[k])
+        expect(outline).toBe(outlineOf(cut, width))
+      }
+    },
+  )
 })

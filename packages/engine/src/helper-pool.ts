@@ -183,8 +183,8 @@ interface Job {
  *
  * **Memory.** Each helper holds its own copy of what it is sent: the working
  * image (4·w·h bytes — 45 MB for 4096×2731) plus, for stacked, the label map
- * (4·w·h) and its pixel buckets, for bw its share of the rings and the coverage
- * field (4·w·h), for cutout the chains it owns, and for planar the points and
+ * and the buffers its sheets are filled in (18·w·h), for bw its share of the
+ * rings and the coverage field (4·w·h), for cutout the chains it owns, and for planar the points and
  * σ of the edges it fits (24 bytes a point). Ring and polygon caches add to
  * that. A consumer sizes the pool for the image it is tracing rather than for
  * the core count alone.

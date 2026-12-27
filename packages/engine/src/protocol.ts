@@ -160,8 +160,8 @@ export interface HelperImageMessage {
  * lifted island pixels already folded into their surround — and `order` is the
  * base layers' paint order (layer index ⇒ label). The island layers follow the
  * base layers, one per entry of `islandLabels`, each covering exactly the pixel
- * indices in its run of `islandPixels`. A helper rebuilds any layer's union
- * flood mask from this alone, so layers are independent units.
+ * indices in its run of `islandPixels`. A helper fills any layer's sheet from this
+ * alone, so layers are independent units.
  */
 export interface HelperStackMessage {
   type: 'helper-stack'
