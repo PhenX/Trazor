@@ -278,6 +278,36 @@ describe('run-fit dynamic program', () => {
     expect(JSON.stringify(full)).toBe(JSON.stringify(none))
   })
 
+  it('turns at every vertex of a run however many it has', () => {
+    // 400 strokes of a zigzag, each 10 px long and square to the next, sampled every pixel.
+    const strokes = 400
+    const long = 10
+    const geom: number[] = [0, 0]
+    const vertices = [0]
+    for (let k = 0; k < strokes; k++) {
+      for (let i = 1; i <= long; i++) {
+        geom.push((k * long + i) * Math.SQRT1_2, (k % 2 === 0 ? i : long - i) * Math.SQRT1_2)
+      }
+      vertices.push((k + 1) * long)
+    }
+    const commands = fitOpenRuns(geom, Array<number>(geom.length / 2).fill(0.1), vertices, {
+      // No vertex counts as a corner: the run is one span of the program.
+      alphamax: 4 / 3,
+      lambda: descriptionLambda(4000),
+      tau: runTau(),
+      band: runBand(0.2),
+      reach: mergeReach(true),
+      stride: candidateStride(true),
+    })
+    /** How far a point is from the zigzag, across its strokes. */
+    const off = ([x, y]: [number, number]): number => {
+      const along = (x / Math.SQRT1_2 / long) % 2
+      return Math.abs(y * Math.SQRT1_2 - ((along < 1 ? along : 2 - along) * long) / 2)
+    }
+    const path = samplePath([{ type: 'M', x: 0, y: 0 }, ...commands])
+    expect(Math.max(...path.map(off))).toBeLessThan(0.3)
+  })
+
   it('pins no knot on a staircase corner held at the search’s reach', () => {
     // A soft wavy edge whose samples lie on it at 0.1 px, but for two staircase
     // corners left 1.1 and 1.3 px outside it and held at σ 1 px, as the

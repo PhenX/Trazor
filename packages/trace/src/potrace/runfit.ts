@@ -1214,6 +1214,13 @@ function spanSegments(
 const PRUNE_PATIENCE = 6
 
 /**
+ * Candidate breakpoints of a span up to which positions are added between the
+ * polygon's vertices: a run every candidate of which one curve could span costs
+ * the DP the square of their number.
+ */
+const MAX_CANDIDATES = 256
+
+/**
  * Candidate breakpoint positions (into `pts`) for the DP over a span. The
  * optimal-polygon vertices `splits` are the DP's breakpoints (Selinger §2.2):
  * the DP merges across them — a rounded corner the polygon split into chords
@@ -1223,7 +1230,9 @@ const PRUNE_PATIENCE = 6
  * so a merge is fit to the dense boundary, not to the chords). A coarse stride
  * only subdivides a polygon edge long enough (`≥ stride` samples) to hide a bow,
  * where a large arc under a coarse polygon needs an interior breakpoint. Deduped
- * and sorted; coarsened if the count would blow the per-span bound.
+ * and sorted. Every vertex is a candidate however long the span, since a segment
+ * between two candidates that skip one would cut across it; the added positions
+ * are thinned evenly to what {@link MAX_CANDIDATES} leaves.
  */
 function buildCandidates(
   pts: FlatPoints,
@@ -1240,30 +1249,21 @@ function buildCandidates(
   const base: number[] = []
   for (let i = 0; i <= last; i++) if (mark[i]) base.push(i)
   const inflect = curvatureBreaks(pts, last)
+  const added: number[] = []
   for (let g = 0; g + 1 < base.length; g++) {
     const lo = base[g]
     const hi = base[g + 1]
     if (hi - lo < stride) continue
-    for (const c of inflect) if (c > lo && c < hi) mark[c] = 1
-    for (let p = lo + stride; p < hi; p += stride) mark[p] = 1
+    for (const c of inflect) if (c > lo && c < hi) added.push(c)
+    for (let p = lo + stride; p < hi; p += stride) added.push(p)
   }
-
-  let cand: number[] = []
+  const extra = dedupeSorted(added)
+  const share = Math.min(1, Math.max(0, MAX_CANDIDATES - base.length) / extra.length)
+  for (let k = 0; k < extra.length; k++) {
+    if (Math.floor((k + 1) * share) > Math.floor(k * share)) mark[extra[k]] = 1
+  }
+  const cand: number[] = []
   for (let i = 0; i <= last; i++) if (mark[i]) cand.push(i)
-
-  // Keep the DP O(k²) bounded on a very long span: coarsen the interior (never
-  // the endpoints) so a pathological run cannot blow the budget. A long arc still
-  // spans the kept candidates within the reach.
-  const MAX_CANDIDATES = 256
-  if (cand.length > MAX_CANDIDATES) {
-    const keep = Math.max(2, MAX_CANDIDATES)
-    const step = (cand.length - 1) / (keep - 1)
-    const thinned: number[] = []
-    for (let k = 0; k < keep; k++) thinned.push(cand[Math.round(k * step)])
-    thinned[0] = 0
-    thinned[thinned.length - 1] = last
-    cand = dedupeSorted(thinned)
-  }
   return cand
 }
 

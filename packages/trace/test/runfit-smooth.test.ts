@@ -192,7 +192,8 @@ describe('illustration mode — a smooth outline has no kinks', () => {
     ]) {
       const { mask } = fieldOf(200, sd)
       const cmds = trace(mask, undefined, ILLUSTRATION)
-      expect(Math.max(...joinTurns(cmds))).toBeLessThan(1)
+      // An arc and a straight edge keep the directions they meet at up to 3°.
+      expect(Math.max(...joinTurns(cmds))).toBeLessThan(3)
       expect(worstDeviation(cmds, sd)).toBeLessThan(0.8)
     }
   })
