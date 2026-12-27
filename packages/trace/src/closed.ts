@@ -19,7 +19,7 @@ import { computeSums } from './potrace/sums'
 import type { FlatPoints } from './paths'
 import { coveragePatch, coverageWindows } from './coverage'
 import type { CoveragePatch } from './coverage'
-import { refineRingToField } from './refine'
+import { refineRingToField, signedFieldOf } from './refine'
 import type { SignedField } from './refine'
 
 export interface TraceCurveOptions {
@@ -184,6 +184,49 @@ export function closedPathToCommands(
  */
 const POLYGON_AREA_FLOOR = 0.75
 
+/** From this level of the field on, out of ½, a pixel on the image's border is covered whole. */
+const BORDER_WHOLE = 0.45
+
+/**
+ * The furthest point each point of the closed `ring` may draw an edge to, for one
+ * that runs along a side of the image beside pixels covered whole to lie on that
+ * side. Where the outline still crosses the outermost pixels, the point it leaves
+ * the border at is the polygon's to find.
+ */
+function borderReach(ring: FlatPoints, field: SignedField): Int32Array {
+  const n = ring.length >> 1
+  const furthest = new Int32Array(n + 1).fill(n)
+  const at = (i: number, axis: number): number => ring[(i % n) * 2 + axis]
+  /** Whether the step from point `i` along the side at `size` on `axis` is beside a pixel covered whole. */
+  const whole = (i: number, axis: number, size: number): boolean => {
+    const pixel = [Math.min(at(i, 0), at(i + 1, 0)), Math.min(at(i, 1), at(i + 1, 1))]
+    pixel[axis] = Math.max(0, size - 1)
+    return Math.abs(field.at(pixel[0], pixel[1])) >= BORDER_WHOLE
+  }
+  for (const [axis, size] of [
+    [0, 0],
+    [0, field.width],
+    [1, 0],
+    [1, field.height],
+  ]) {
+    for (let from = 0; from < n; from++) {
+      if (at(from, axis) !== size) continue
+      let to = from
+      while (to < n && at(to + 1, axis) === size) to++
+      let first = from
+      while (first < to && !whole(first, axis, size)) first++
+      let last = to
+      while (last > first && !whole(last - 1, axis, size)) last--
+      if (last > first) {
+        for (let i = from - 1; i >= 0 && furthest[i] > first; i--) furthest[i] = first
+        for (let i = from; i < last; i++) furthest[i] = Math.min(furthest[i], to)
+      }
+      from = to
+    }
+  }
+  return furthest
+}
+
 /**
  * The polygon half of the chain for one closed ring (Selinger 2003, §2.2 +
  * §2.3.1): optimal polygon, then least-squares vertex adjustment, plus the
@@ -192,6 +235,10 @@ const POLYGON_AREA_FLOOR = 0.75
  * there for the straightness/DP stages. Returns a {@link RingFit}, or `null` for
  * a ring too short to carry a polygon or one whose polygon draws its two sides
  * together (the caller falls back to the exact lattice path).
+ *
+ * With a `field`, the size of the image, an edge that runs along the image's border
+ * lies on it (`borderReach`): one that ran aslant of it would show the color painted
+ * beneath as a sliver between the two.
  *
  * It depends on the ring, the optional sub-pixel `field` and `setback` only —
  * never on smoothing, curve optimization or the corner threshold — so a caller
@@ -215,7 +262,8 @@ export function ringPolygon(
   const ext = ring.slice()
   ext.push(ring[0], ring[1])
 
-  const vertexIdx = optimalPolyline(ext)
+  const furthest = field && borderReach(ring, signedFieldOf(field))
+  const vertexIdx = optimalPolyline(ext, furthest)
   if (vertexIdx.length < 4) return null
 
   // The optimal polygon picks vertices on the integer lattice (its straightness
@@ -226,7 +274,7 @@ export function ringPolygon(
   const measured: number[] = []
   const geom = field ? refineRingToField(ext, field, vertexIdx, setback, measured) : ext
   const sums = computeSums(geom)
-  const polygon = adjustVertices(geom, sums, vertexIdx, true)
+  const polygon = adjustVertices(geom, sums, vertexIdx, true, field)
   // A ring a pixel wide — a hairline, a stroke's counter — has its two sides
   // inside the straightness tube of the same lines, and the least-squares
   // vertices draw them together until the polygon encloses a fraction of the

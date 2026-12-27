@@ -1004,6 +1004,8 @@ export interface CoveragePatch {
 // refined ring whichever is less (the caller then emits the exact lattice ring). Depends on the
 // ring, the field and the set-back only — never on smoothing, curve optimization or the corner
 // threshold — so a caller may compute it once and re-fit it many times.
+// With a field, whose size is the image's, an edge of the polygon that runs along a side of the image
+// beside pixels covered whole (coverage 0.95 or more) lies on that side, and a vertex on it stays on it.
 // `setback` (per ring point, with a field; see refineRingToField) sets an edge hidden under a sheet
 // painted above it back beneath the sheet; such a point is fitted no tighter than a lattice point and
 // stays out of the coverage patches. `scale` (working pixels per source pixel the ring will be fitted

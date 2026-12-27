@@ -7,13 +7,15 @@ import { chordPenalty, computeSums } from './sums'
  * the constraint-vector walk (§2.2.1), then a two-phase dynamic program that
  * minimizes the number of segments first and the chord penalty second
  * (§2.2.2-2.2.3). Closed rings are handled by the caller anchoring the cycle
- * at a guaranteed corner and appending the start point at the end.
+ * at a guaranteed corner and appending the start point at the end. `furthest`,
+ * nondecreasing, is the last point a segment from each point may end at.
  */
-export function optimalPolyline(points: FlatPoints): number[] {
+export function optimalPolyline(points: FlatPoints, furthest?: ArrayLike<number>): number[] {
   const n = points.length >> 1
   if (n <= 2) return n === 2 ? [0, 1] : [0]
 
   const reach = straightReach(points)
+  if (furthest) for (let i = 0; i < n; i++) reach[i] = Math.min(reach[i], furthest[i])
   const sums = computeSums(points)
 
   // Minimal segment count via greedy furthest hops.

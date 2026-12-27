@@ -46,6 +46,10 @@ Implemented from Selinger 2003, clean-room. For one crack ring:
 2. **Straightness + optimal polygon** (`polyfit.ts`, §2.2) — the constraint-vector walk finds each vertex's furthest
    straight reach; a two-phase DP then minimizes segment count, then chord penalty (from the O(1) prefix moments in
    `sums.ts`). This always runs on the **integer** lattice ring (unit steps are load-bearing for the straightness analysis).
+   With a `coverage` field, whose size is the image's, an edge that runs along the image's border beside pixels covered
+   whole lies on the border (`borderReach` in `closed.ts` bounds the straight reach): there the image cuts the shape off,
+   and an edge a pixel aslant of it would show the color painted beneath as a sliver between the two. Where the outline
+   still crosses the outermost pixels, the vertex it leaves the border at is the dynamic program's to place.
    - _optional sub-pixel_ (`refine.ts`): with a `coverage` field, each ring point is moved onto the field's coverage = ½
      level set **after** the polygon indices are chosen — inkvec stage 07 (`refine_subpixel`, `docs/REFERENCES.md`): the
      local tangent is the direction of the optimal-polygon edge the point lies on (lattice neighbours only point along
@@ -65,7 +69,8 @@ Implemented from Selinger 2003, clean-room. For one crack ring:
      samples off its chamfers is kept, so no tip is drawn to where a hidden edge would have met another
      (`RingFit.hidden`, `edgeShows` in `runfit.ts`).
 3. **Vertex adjustment** (`adjust.ts`, §2.3.1) — move each polygon vertex to the least-squares intersection of its two
-   incident edge lines, constrained to the unit square around the (possibly refined) vertex.
+   incident edge lines, constrained to the unit square around the (possibly refined) vertex; one on the image's border
+   only slides along it.
 4. **Corner analysis** (`smooth.ts`, §2.3.2) — the `alphamax` parameter (from `settings.smoothing`) decides corner vs
    smooth at each vertex. When a `cornerThreshold` is supplied it refines that call to be angle- and scale-aware: a vertex
    whose shorter incident edge is sub-pixel is never a corner (staircase/aliasing jags stay smooth), a genuinely sharp

@@ -13,12 +13,17 @@ import { addQuadForms, evalQuadForm, lineQuadForm, pointSlope } from './sums'
  * first and last vertex are the same path point; pass `closed: true` so the
  * shared vertex is adjusted against the wrap-around edge pair. For open chains
  * the endpoints stay exactly at their lattice positions.
+ *
+ * `image` is the size of the image the points were read in. Its border cuts the
+ * drawing off: a vertex on it only slides along it, and an edge that runs along it
+ * stays there however flat the outline that meets it.
  */
 export function adjustVertices(
   points: FlatPoints,
   sums: PathSums,
   vertexIdx: number[],
   closed: boolean,
+  image?: { width: number; height: number },
 ): FlatPoints {
   const m = vertexIdx.length
   const out: FlatPoints = new Array(m * 2)
@@ -30,6 +35,9 @@ export function adjustVertices(
     const { cx, cy, dx, dy } = pointSlope(points, sums, vertexIdx[k], vertexIdx[k + 1])
     edgeQ[k] = lineQuadForm(cx, cy, dx, dy)
   }
+
+  /** How far a vertex may move from `v`, on an axis the image spans to `size`. */
+  const reach = (v: number, size = Infinity): number => (image && (v <= 0 || v >= size) ? 0 : 0.5)
 
   for (let k = 0; k < m; k++) {
     const wx = points[vertexIdx[k] * 2]
@@ -50,7 +58,7 @@ export function adjustVertices(
     }
 
     const Q = addQuadForms(qPrev, qNext)
-    const [x, y] = minimizeInUnitSquare(Q, wx, wy)
+    const [x, y] = minimizeInBox(Q, wx, wy, reach(wx, image?.width), reach(wy, image?.height))
     out[k * 2] = x
     out[k * 2 + 1] = y
   }
@@ -63,8 +71,14 @@ export function adjustVertices(
   return out
 }
 
-/** Minimize the quadratic form over the unit square centered at (wx, wy). */
-function minimizeInUnitSquare(Q: QuadForm, wx: number, wy: number): [number, number] {
+/** Minimize the quadratic form over the points within `rx` and `ry` of (wx, wy). */
+function minimizeInBox(
+  Q: QuadForm,
+  wx: number,
+  wy: number,
+  rx: number,
+  ry: number,
+): [number, number] {
   // Unconstrained minimum: ∇q = 0.
   const a = 2 * Q[0]
   const b = Q[1] + Q[3]
@@ -76,10 +90,10 @@ function minimizeInUnitSquare(Q: QuadForm, wx: number, wy: number): [number, num
   if (Math.abs(det) > 1e-9) {
     const x = (-c * e + f * b) / det
     const y = (-a * f + c * d) / det
-    if (Math.abs(x - wx) <= 0.5 && Math.abs(y - wy) <= 0.5) return [x, y]
+    if (Math.abs(x - wx) <= rx && Math.abs(y - wy) <= ry) return [x, y]
   }
 
-  // Constrained: best point among the square's edges and corners and center.
+  // Constrained: best point among the box's edges and corners and center.
   let bestX = wx
   let bestY = wy
   let best = evalQuadForm(Q, wx, wy)
@@ -93,22 +107,22 @@ function minimizeInUnitSquare(Q: QuadForm, wx: number, wy: number): [number, num
   }
 
   // Fixed x edges: minimize the 1D quadratic in y, then clamp.
-  for (const x of [wx - 0.5, wx + 0.5]) {
+  for (const x of [wx - rx, wx + rx]) {
     // q(y) = Q4 y² + (b·x + f') y + …; derivative: 2·Q4·y + (Q1+Q3)x + (Q5+Q7) = 0
     if (Math.abs(e) > 1e-12) {
-      const y = clamp((-b * x - f) / e, wy - 0.5, wy + 0.5)
+      const y = clamp((-b * x - f) / e, wy - ry, wy + ry)
       consider(x, y)
     }
-    consider(x, wy - 0.5)
-    consider(x, wy + 0.5)
+    consider(x, wy - ry)
+    consider(x, wy + ry)
   }
-  for (const y of [wy - 0.5, wy + 0.5]) {
+  for (const y of [wy - ry, wy + ry]) {
     if (Math.abs(a) > 1e-12) {
-      const x = clamp((-d * y - c) / a, wx - 0.5, wx + 0.5)
+      const x = clamp((-d * y - c) / a, wx - rx, wx + rx)
       consider(x, y)
     }
-    consider(wx - 0.5, y)
-    consider(wx + 0.5, y)
+    consider(wx - rx, y)
+    consider(wx + rx, y)
   }
   return [bestX, bestY]
 }

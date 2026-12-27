@@ -422,3 +422,117 @@ describe('sub-pixel refinement on a soft line read through filled-in values', ()
     expect(under.far).toBeLessThan(1.2)
   })
 })
+
+describe('sub-pixel refinement where an outline meets the image border', () => {
+  const SIZE = 120
+
+  /** Where a point lies once the image is turned with one side to the right. */
+  const upright = {
+    right: (x: number, y: number): [number, number] => [x, y],
+    left: (x: number, y: number): [number, number] => [SIZE - x, SIZE - y],
+    bottom: (x: number, y: number): [number, number] => [y, SIZE - x],
+    top: (x: number, y: number): [number, number] => [SIZE - y, x],
+  }
+
+  /**
+   * A shape that reaches one `side` of the image from `meets` on: before it, seen
+   * upright, its outline runs `gap` px inside that side at each distance from there;
+   * `flipped`, it is the shape upside down. Its ring, the field of its exact coverage,
+   * and where a point lies from the outline, along the side and in from it.
+   */
+  function cutOff(
+    side: keyof typeof upright,
+    flipped: boolean,
+    meets: number,
+    gap: (before: number) => number,
+  ): {
+    ring: number[]
+    field: GrayImage
+    place: (x: number, y: number) => { along: number; inside: number; outline: number }
+  } {
+    const place = (px: number, py: number): { along: number; inside: number; outline: number } => {
+      const [x, y] = upright[side](px, py)
+      const along = flipped ? SIZE - y : y
+      return { along, inside: SIZE - x, outline: gap(Math.max(0, meets - along)) }
+    }
+    const data = new Float32Array(SIZE * SIZE)
+    for (let y = 0; y < SIZE; y++) {
+      for (let x = 0; x < SIZE; x++) {
+        let hits = 0
+        for (let j = 0; j < 8; j++) {
+          for (let i = 0; i < 8; i++) {
+            const { along, inside, outline } = place(x + (i + 0.5) / 8, y + (j + 0.5) / 8)
+            if (along > 4 && along < 115 && inside > outline && inside < 80) hits++
+          }
+        }
+        data[y * SIZE + x] = hits / 64 - 0.5
+      }
+    }
+    const mask = Uint8Array.from(data, (v) => (v >= 0 ? 1 : 0))
+    const outer = decomposeMask({ width: SIZE, height: SIZE, data: mask }, 'minority', 1).find(
+      (p) => p.area > 0,
+    )
+    if (!outer) throw new Error('no outer ring')
+    return { ring: outer.points, field: { width: SIZE, height: SIZE, data }, place }
+  }
+
+  /** Points along the whole outline drawn, its closing side too. */
+  function drawn(
+    ring: number[],
+    field: GrayImage,
+    curveMode: 'polygon' | 'spline',
+    smoothing: number,
+  ): [number, number][] {
+    const commands = polygonToCommands(ring, ringPolygon(ring, field), {
+      curveMode,
+      smoothing,
+      curveOptimize: true,
+      optTolerance: 0.2,
+    })
+    const [x, y] = anchors(commands)[0]
+    return outlinePoints([...commands, { type: 'L', x, y }])
+  }
+
+  it.each([
+    ['right', false, 42, 0.25, 78],
+    ['right', true, 57, 0.15, 94],
+    ['left', true, 45, 0.25, 74],
+    ['bottom', true, 54, 0.15, 77],
+    ['top', true, 39, 0.1, 136],
+    ['right', false, 30, 0.1, Infinity],
+    ['left', false, 30, 0.1, Infinity],
+    ['bottom', false, 30, 0.1, Infinity],
+    ['top', false, 30, 0.1, Infinity],
+  ] as const)(
+    'draws a shape the border cuts off to the border (%s, upside down: %s)',
+    (side, flipped, meets, slope, radius) => {
+      // The outline comes in on a curve, at the slope and radius it has where it arrives.
+      const { ring, field, place } = cutOff(
+        side,
+        flipped,
+        meets,
+        (before) => before * slope + (before * before) / (2 * radius),
+      )
+      for (const curveMode of ['polygon', 'spline'] as const) {
+        for (const smoothing of [0.25, 0.75]) {
+          const along = drawn(ring, field, curveMode, smoothing)
+            .map(([x, y]) => place(x, y))
+            .filter((p) => p.along > meets + 2 && p.along < 113 && p.inside < 20)
+          expect(along.length).toBeGreaterThan(20)
+          expect(Math.max(...along.map((p) => Math.abs(p.inside)))).toBeLessThan(0.01)
+        }
+      }
+    },
+  )
+
+  it('follows an outline that meets the border at a slant to where it does', () => {
+    // One pixel in sixty: half of the outermost pixels are covered by half or more.
+    const { ring, field, place } = cutOff('right', false, 80, (before) => before / 60)
+    const off = drawn(ring, field, 'polygon', 0.75)
+      .map(([x, y]) => place(x, y))
+      .filter((p) => p.along > 8 && p.along < 112 && p.inside < 20)
+      .map((p) => Math.abs(p.inside - p.outline))
+    expect(off.length).toBeGreaterThan(20)
+    expect(Math.max(...off)).toBeLessThan(0.3)
+  })
+})
