@@ -452,9 +452,10 @@ export function fitRegionGradients(
   most 3 source pixels (along rows and columns, between an exact pixel of one
   fill and the next exact pixel, of another, the pixels between a quarter and
   three quarters of the way from the one color to the other; the median, the
-  upper of the two middle ones of an even count; a hard edge between two of its
-  fills, whose pixels no marker holds, counts where it is as narrow and passes
-  through no third color), each fill's pixels (within half
+  upper of the two middle ones of an even count; pixels no marker holds, as those
+  of a hard edge, are crossed, but the way over them counts only where it is as
+  narrow by that measure and meets no third color, and never over masked-out
+  ones), each fill's pixels (within half
   `flatThreshold` of it) become markers by 4-connected component, a component
   with no exact pixel left out, and the marker's other pixels go to the flood —
   and to the rescue before it where they form a piece under 64 source pixels. A

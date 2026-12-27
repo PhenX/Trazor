@@ -1232,7 +1232,7 @@ describe('readEdges — how far sharpening takes a fill past its color', () => {
     expect(overshoot([-0.3, 0.3, 0.24], o)).toBeCloseTo(0.3, 1)
     // A line whose edge is hard, its first pixel all ink.
     expect(overshoot([0.3, 0.3], o)).toBe(0)
-    expect(overshoot([0.3, 0.24], o)).toBeCloseTo(0.3, 1)
+    expect(overshoot([0.3, 0.26], o)).toBeCloseTo(0.3, 1)
   })
 
   it.each([{}, { inRows: true }, { scale: 2 }])(

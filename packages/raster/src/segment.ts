@@ -503,11 +503,11 @@ export function toneModes(
  * a column, from an exact pixel of one fill to the next exact pixel, of
  * another, the pixels between a quarter and three quarters of the way between
  * the two colors; the median over the marker, its hard edges between two fills
- * included), the marker becomes the
- * 4-connected components of the pixels within half `flatThreshold` of each
- * fill, each component with an exact pixel a marker. Its other pixels, the
- * seams and any shading, go back to the flood; a piece of them under
- * `RELEASED_MIN` source pixels, a small third tone, to the rescue first.
+ * included), the marker becomes the 4-connected components of the pixels within
+ * half `flatThreshold` of each fill, each component with an exact pixel a
+ * marker. Its other pixels, the seams and any shading, go back to the flood; a
+ * piece of them under `RELEASED_MIN` source pixels, a small third tone, to the
+ * rescue first.
  *
  * Returns the markers to write: the first component of a marker keeps its id,
  * the others number on from `regionCount`.
@@ -517,6 +517,7 @@ function splitExactFills(
   ok: Float32Array,
   grad: Float32Array,
   region: Int32Array,
+  mask: Uint8Array | null,
   w: number,
   h: number,
   regionCount: number,
@@ -657,9 +658,10 @@ function splitExactFills(
   // How wide the transitions between the fills of each marker are: along every
   // row and column, from an exact pixel of one fill to the next exact pixel,
   // when that one is of another fill, the pixels between a quarter and three
-  // quarters of the way from the one color to the other. A hard edge, whose
-  // pixels no marker holds, counts where it is a seam; a wider stretch of such
-  // pixels, or one through a third color, says nothing of how the two meet.
+  // quarters of the way from the one color to the other. Over pixels no marker
+  // holds the two meet across a hard edge where it is as narrow as a seam; a
+  // wider one, or one through a third color, says nothing of how they meet, and
+  // nor do pixels the mask leaves out.
   const rises: number[][] = Array.from({ length: slots }, () => [])
   const meet = (count: number, first: number, stride: number): void => {
     let from = first
@@ -667,7 +669,10 @@ function splitExactFills(
     for (let k = 0, p = first; k < count; k++, p += stride) {
       const r = region[p]
       // No marker holds the pixels of a hard edge: a run goes on over them into the same marker.
-      if (r < 0) continue
+      if (r < 0) {
+        if (mask !== null && mask[p] === 0) fromFill = 0
+        continue
+      }
       if (slot[r] < 0 || fills[slot[r]].length === 0 || r !== region[from]) fromFill = 0
       if (grad[p] !== 0) continue
       if (fill[p] === 0) {
@@ -696,7 +701,6 @@ function splitExactFills(
           // Further from the middle between the two colors than they lie apart: a third.
           if (eL * eL + eA * eA + eB * eB - along + quarter > 4 * quarter) strays = true
         }
-        // Over pixels no marker holds, the two fills meet at a hard edge or do not meet.
         if (!leaves || (!strays && rise <= SEAM_MAX_RISE * scale)) rises[slot[r]].push(rise)
       }
       from = p
@@ -952,6 +956,7 @@ export function segmentRegions(image: RasterImage, opts: SegmentOptions = {}): S
     ok,
     grad,
     region,
+    mask,
     w,
     h,
     regionCount,

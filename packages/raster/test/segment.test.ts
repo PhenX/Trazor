@@ -418,6 +418,47 @@ describe('segmentRegions — region growing', () => {
     expect(segmentRegions(scene(1), SPLIT).labels.count).toBe(2)
   })
 
+  it('reads nothing off the pixels the mask leaves out', () => {
+    // A slow ramp over ten rows joins the blues; elsewhere the mask hides the
+    // forty pixels between them, and the hard edge drawn there.
+    const joined = (y: number): boolean => y >= 55 && y < 65
+    const image = painted(160, 120, (x, y) =>
+      joined(y) ? blend(PALE, DEEP, clamp01((x - 55) / 50)) : x < 80 ? PALE : DEEP,
+    )
+    const shown = Uint8Array.from({ length: 160 * 120 }, (_, p) =>
+      joined(Math.floor(p / 160)) || p % 160 < 60 || p % 160 >= 100 ? 1 : 0,
+    )
+    const mask = { width: 160, height: 120, data: shown }
+    expect(segmentRegions(image, { ...SPLIT, mask }).labels.count).toBe(1)
+    expect(segmentRegions(image, SPLIT).paletteHex).toEqual(['#3c5a96', '#3c68a3'])
+  })
+
+  it('counts the hard edge between two markers for neither', () => {
+    // Twice the blues either side of a black bar with a ramp of nine pixels
+    // through it, the deep one of the first pair hard against the pale of the second.
+    const image = painted(160, 100, (x, y) => {
+      const at = x % 80
+      if (at < 34 || at >= 50) return at < 40 ? PALE : DEEP
+      return y >= 40 && y < 60 ? blend(PALE, DEEP, clamp01((at - 35) / 10)) : [0, 0, 0]
+    })
+    expect(segmentRegions(image, SPLIT).labels.count).toBe(2)
+  })
+
+  it('tells a third color between two fills by how far off their way it lies', () => {
+    // The blues joined by a slow ramp over ten rows, a line of their middle shade
+    // `off` levels redder between them elsewhere.
+    const colors = (off: number): string[] => {
+      const [r, g, b] = blend(PALE, DEEP, 0.5)
+      const image = painted(160, 120, (x, y) => {
+        if (y >= 55 && y < 65) return blend(PALE, DEEP, clamp01((x - 55) / 50))
+        return x === 80 ? [r + off, g, b] : x < 80 ? PALE : DEEP
+      })
+      return segmentRegions(image, SPLIT).paletteHex
+    }
+    expect(colors(22)).toContain('#3c68a3')
+    expect(colors(44)).not.toContain('#3c68a3')
+  })
+
   it('takes a wide stretch that no fill holds for no ramp', () => {
     // The two blues meet across a seam over ten rows; elsewhere cells of two
     // pixels, a little red and a little green, fill the ten pixels between them.
