@@ -791,7 +791,7 @@ const TIP_APEX_MAX = 3.5
 /**
  * The stubs a sharp tip may have left on a ring's optimal polygon, each with
  * the window (`[x0, y0, x1, y1]`, integer lattice corners) around it: two
- * neighbouring vertices of `geom` (the refined ring on the working grid, first
+ * neighboring vertices of `geom` (the refined ring on the working grid, first
  * point repeated last; `vertices` its optimal polygon's indices, first repeated
  * last) at most TIP_SPAN apart that turn by at least CORNER_TURN_DEG as one,
  * read at the stub's middle as the corner rule reads a chamfer pair. Each window
@@ -809,7 +809,7 @@ export function tipWindows(
   const area = signedAreaFlat(geom)
   const vx = (i: number): number => geom[vertices[(i + mv) % mv] * 2]
   const vy = (i: number): number => geom[vertices[(i + mv) % mv] * 2 + 1]
-  const reach = TIP_APEX_MAX * scale + TIP_REACH + 1
+  const reach = (TIP_APEX_MAX + TIP_REACH + 1) * scale
   for (let i = 0; i < mv; i++) {
     if (Math.hypot(vx(i + 1) - vx(i), vy(i + 1) - vy(i)) > TIP_SPAN * scale) continue
     const mx = (vx(i) + vx(i + 1)) / 2
@@ -831,7 +831,7 @@ export function tipWindows(
 }
 
 /** Difference (px²) in {@link tipMisfit} too small to tell a tip from the two corners of its stub. */
-const TIP_DOUBT = 0.1
+const TIP_DOUBT = 0.15
 
 /** How far (px) {@link tipMisfit} draws the two edges back from the tip. */
 const TIP_SIDES = 12
@@ -844,7 +844,9 @@ const TIP_SIDES = 12
  * meeting point of its edges then lies well past the pixels: the two edges
  * meeting at the tip are weighed against the same edges joined by the stub, over
  * the pixels around the triangle between them, where a sliver drawn over pixels
- * that show none costs the area it covers.
+ * that show none costs the area it covers. An enlarged image is compared by the
+ * mean of the working pixels of each source pixel: the enlargement spreads a
+ * sharp tip over the working pixels around it.
  */
 function tipMisfit(
   { patch, notch }: TipCoverage,
@@ -863,20 +865,30 @@ function tipMisfit(
     )
   const sharp = shape([back(before), tip, back(after)])
   const cut = shape([back(before), a, b, back(after)])
-  const triangle = [a, tip, b].map(([x, y]) => [x * unit - patch.x0, y * unit - patch.y0])
+  const triangle = [a, tip, b]
+  const right = patch.x0 + patch.w
+  const bottom = patch.y0 + patch.h
   let misfit = 0
-  for (let y = 0; y < patch.h; y++) {
-    for (let x = 0; x < patch.w; x++) {
-      const i = y * patch.w + x
-      if (sharp[i] === cut[i] || triangleDistance(triangle, x + 0.5, y + 0.5) > TIP_REACH) continue
-      const observed = notch ? 1 - patch.data[i] : patch.data[i]
-      misfit += Math.abs(sharp[i] - observed) - Math.abs(cut[i] - observed)
+  for (let y = Math.floor(patch.y0 / unit); y * unit < bottom; y++) {
+    for (let x = Math.floor(patch.x0 / unit); x * unit < right; x++) {
+      if (triangleDistance(triangle, x + 0.5, y + 0.5) > TIP_REACH) continue
+      let ofTip = 0
+      let ofStub = 0
+      for (let v = Math.max(y * unit, patch.y0); v < Math.min((y + 1) * unit, bottom); v++) {
+        for (let u = Math.max(x * unit, patch.x0); u < Math.min((x + 1) * unit, right); u++) {
+          const i = (v - patch.y0) * patch.w + u - patch.x0
+          const observed = notch ? 1 - patch.data[i] : patch.data[i]
+          ofTip += sharp[i] - observed
+          ofStub += cut[i] - observed
+        }
+      }
+      misfit += Math.abs(ofTip) - Math.abs(ofStub)
     }
   }
   return misfit / (unit * unit)
 }
 
-/** Distance (patch px) from a tip's triangle within which a pixel's coverage is compared. */
+/** Distance (source px) from a tip's triangle within which a source pixel's coverage is compared. */
 const TIP_REACH = 1.5
 
 /** Distance from (x, y) to the filled triangle `tri`, 0 inside. */
@@ -1131,13 +1143,6 @@ function spanSegments(
 const PRUNE_PATIENCE = 6
 
 /**
- * Candidate breakpoints of a span up to which positions are added between the
- * polygon's vertices: a run every candidate of which one curve could span costs
- * the DP the square of their number.
- */
-const MAX_CANDIDATES = 256
-
-/**
  * Candidate breakpoint positions (into `pts`) for the DP over a span. The
  * optimal-polygon vertices `splits` are the DP's breakpoints (Selinger §2.2):
  * the DP merges across them — a rounded corner the polygon split into chords
@@ -1147,9 +1152,10 @@ const MAX_CANDIDATES = 256
  * so a merge is fit to the dense boundary, not to the chords). A coarse stride
  * only subdivides a polygon edge long enough (`≥ stride` samples) to hide a bow,
  * where a large arc under a coarse polygon needs an interior breakpoint. Deduped
- * and sorted. Every vertex is a candidate however long the span, since a segment
- * between two candidates that skip one would cut across it; the added positions
- * are thinned evenly to what {@link MAX_CANDIDATES} leaves.
+ * and sorted. All of them are candidates however long the span: a segment between
+ * two candidates cuts across a vertex left out between them, and a long side
+ * without one is a single segment, tilted by the samples at its ends. The DP looks
+ * no farther ahead than `reach` candidates, so its cost grows with their number.
  */
 function buildCandidates(
   pts: FlatPoints,
@@ -1166,18 +1172,14 @@ function buildCandidates(
   const base: number[] = []
   for (let i = 0; i <= last; i++) if (mark[i]) base.push(i)
   const inflect = curvatureBreaks(pts, last)
-  const added: number[] = []
+  let next = 0
   for (let g = 0; g + 1 < base.length; g++) {
     const lo = base[g]
     const hi = base[g + 1]
+    while (next < inflect.length && inflect[next] <= lo) next++
     if (hi - lo < stride) continue
-    for (const c of inflect) if (c > lo && c < hi) added.push(c)
-    for (let p = lo + stride; p < hi; p += stride) added.push(p)
-  }
-  const extra = dedupeSorted(added)
-  const share = Math.min(1, Math.max(0, MAX_CANDIDATES - base.length) / extra.length)
-  for (let k = 0; k < extra.length; k++) {
-    if (Math.floor((k + 1) * share) > Math.floor(k * share)) mark[extra[k]] = 1
+    while (next < inflect.length && inflect[next] < hi) mark[inflect[next++]] = 1
+    for (let p = lo + stride; p < hi; p += stride) mark[p] = 1
   }
   const cand: number[] = []
   for (let i = 0; i <= last; i++) if (mark[i]) cand.push(i)
@@ -1200,13 +1202,6 @@ function curvatureBreaks(pts: FlatPoints, last: number): number[] {
     if (s !== 0) prevSign = s
   }
   return breaks
-}
-
-function dedupeSorted(xs: number[]): number[] {
-  xs.sort((a, b) => a - b)
-  const out: number[] = []
-  for (const x of xs) if (out.length === 0 || out[out.length - 1] !== x) out.push(x)
-  return out
 }
 
 /** Cost returned by {@link spanCost} when no model is admissible on the span. */
@@ -2384,6 +2379,8 @@ function intersectCircles(c1: Circle, c2: Circle, nx: number, ny: number): [numb
 
 /** Farthest a smooth join may move from its breakpoint sample (px). */
 const JOIN_REACH = 1
+/** Farthest (px) a round may pass from a line it is tangent to. */
+const TANGENT_GAP = 0.25
 
 /**
  * Where the models on either side of a corner meet, within the chamfer
@@ -2416,6 +2413,18 @@ function cornerMeeting(
   return hit && Math.hypot(hit[0] - qx, hit[1] - qy) <= 1.5 ? hit : null
 }
 
+/**
+ * Where a line and a round meet: the point of the line nearest the round's center
+ * where the round is tangent to it (within `TANGENT_GAP`), and otherwise their
+ * crossing nearest (nx, ny), or null. The nearest point of a line the round
+ * crosses lies inside the round, and a run to it would double back.
+ */
+function roundMeeting(l: FreeLine, c: Circle, nx: number, ny: number): [number, number] | null {
+  const foot = projectLine(l, c.cx, c.cy)
+  if (Math.abs(Math.hypot(foot[0] - c.cx, foot[1] - c.cy) - c.r) <= TANGENT_GAP) return foot
+  return intersectLineCircle(l, c, nx, ny)
+}
+
 /** The point where two consecutive segments meet, from their models. */
 function resolveJoin(prev: RingSeg, next: RingSeg, px: number, py: number): [number, number] {
   const near = (q: [number, number] | null, reach: number): q is [number, number] =>
@@ -2424,11 +2433,11 @@ function resolveJoin(prev: RingSeg, next: RingSeg, px: number, py: number): [num
     const { apexX, apexY, vertX, vertY } = next
     return cornerMeeting(prev, next, [apexX, apexY], [vertX, vertY]) ?? [apexX, apexY]
   }
-  // A smooth join: where the two models meet (lines crossing, a line tangent to
-  // a round), near the sample. Where two lines or two rounds do not meet near
-  // it, one of them is a short transition fitted on a handful of samples and
-  // its model says little; the sample itself, measured on the edge, is the
-  // join — averaging the two projections would drag a long, exact edge off its
+  // A smooth join: where the two models meet (lines crossing, a line and a
+  // round, see `roundMeeting`), near the sample. Where two lines or two rounds do
+  // not meet near it, one of them is a short transition fitted on a handful of
+  // samples and its model says little; the sample itself, measured on the edge, is
+  // the join — averaging the two projections would drag a long, exact edge off its
   // line toward the stub's. A round beside a line keeps the line, the
   // better-determined of the two.
   if (prev.line && next.line) {
@@ -2437,14 +2446,12 @@ function resolveJoin(prev: RingSeg, next: RingSeg, px: number, py: number): [num
     return [px, py]
   }
   if (prev.line && next.circle) {
-    const f = projectLine(prev.line, next.circle.cx, next.circle.cy)
-    if (near(f, JOIN_REACH)) return f
-    return projectLine(prev.line, px, py)
+    const at = roundMeeting(prev.line, next.circle, px, py)
+    return near(at, JOIN_REACH) ? at : projectLine(prev.line, px, py)
   }
   if (prev.circle && next.line) {
-    const f = projectLine(next.line, prev.circle.cx, prev.circle.cy)
-    if (near(f, JOIN_REACH)) return f
-    return projectLine(next.line, px, py)
+    const at = roundMeeting(next.line, prev.circle, px, py)
+    return near(at, JOIN_REACH) ? at : projectLine(next.line, px, py)
   }
   if (prev.circle && next.circle) return [px, py]
   if (prev.line) return projectLine(prev.line, px, py)
@@ -2490,9 +2497,10 @@ function modelTangent(
  * and arc is refitted to its samples by least squares (a line or circle
  * through measured points averages their noise; a chord pinned to two of them
  * inherits theirs), and each join is placed where the models meet — the
- * intersection at a corner, the tangent point at a smooth join — so a straight
- * edge, a rounded corner or a sharp tip lands where the drawing put it. A
- * cubic keeps its fit, re-pinned to the joins with its neighbours' tangents.
+ * intersection at a corner, the tangent point or the crossing of a line and a
+ * round at a smooth join — so a straight edge, a rounded corner or a sharp tip
+ * lands where the drawing put it. A cubic keeps its fit, re-pinned to the joins
+ * with its neighbours' tangents.
  */
 function fitClosedRefit(
   geom: FlatPoints,
@@ -2827,7 +2835,7 @@ function collapseChamfers(
     nxt.vertX = middle[0]
     nxt.vertY = middle[1]
     segs.splice(k, 1)
-    // The segments on either side of the stub have a new neighbour.
+    // The segments on either side of the stub have a new neighbor.
     k = k === segs.length ? 0 : Math.max(0, k - 1)
   }
 }

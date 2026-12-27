@@ -70,7 +70,7 @@ Implemented from Selinger 2003, clean-room. For one crack ring:
      (`RingFit.hidden`, `edgeShows` in `runfit.ts`).
 3. **Vertex adjustment** (`adjust.ts`, §2.3.1) — move each polygon vertex to the least-squares intersection of its two
    incident edge lines, constrained to the unit square around the (possibly refined) vertex; one on the image's border
-   only slides along it.
+   only slides along it, up to a pixel.
 4. **Corner analysis** (`smooth.ts`, §2.3.2) — the `alphamax` parameter (from `settings.smoothing`) decides corner vs
    smooth at each vertex. When a `cornerThreshold` is supplied it refines that call to be angle- and scale-aware: a vertex
    whose shorter incident edge is sub-pixel is never a corner (staircase/aliasing jags stay smooth), a genuinely sharp
@@ -114,10 +114,10 @@ precision) ≈ 8.5` at 512 px, a span admissible only when every sample lies wit
    image shows the two corners instead (`tipMisfit`). What ends at a stub may as well be blunt or round, and the meeting
    point of its edges then lies well past the pixels: the edges meeting at the tip and the same edges joined by the stub
    are both rendered over the coverage observed around the stub (`RingFit.tips`, kept by the polygon stage for each
-   short polygon edge that turns as a pair, `tipWindows`) and compared in absolute difference over the pixels around the
-   triangle between them, where a sliver drawn over pixels that show none costs the area it covers. The tip stands
-   unless it is 0.1 px² worse. Past the geometric range, on a ring with only two corners — which may be the shoulders of
-   a round the polygon cut short — it stands only where it is 0.1 px² better.
+   short polygon edge that turns as a pair, `tipWindows`) and compared in absolute difference over the source pixels
+   around the triangle between them, where a sliver drawn over pixels that show none costs the area it covers. The tip
+   stands unless it is 0.15 px² worse. Past the geometric range, on a ring with only two corners — which may be the
+   shoulders of a round the polygon cut short — it stands only where it is 0.15 px² better.
    The samples must turn there too:
    around a small round — a stroke's cap — the lattice polygon turns ~45° at every vertex while the refined samples run
    smooth, and a corner there draws the cap as a pointed arch. So each side's tangent at the vertex is read from that
@@ -152,15 +152,16 @@ precision) ≈ 8.5` at 512 px, a span admissible only when every sample lies wit
    refit** after the DP: every line and arc the DP chose is refitted freely to its samples (a σ-weighted total-least-
    squares line; a geometric circle, Kåsa start and Gauss–Newton polish) instead of pinned to two of them, and each join
    is placed where the models meet — two edges' intersection at a corner, within the chamfer allowance; the tangent
-   point of a line and a round; the sample itself where two lines or two rounds fail to meet near it (one of them is a
-   short transition whose model says little). The samples on a corner's anti-aliasing chamfer (`CORNER_CHAMFER`,
-   reaching further along sharper corners) carry no weight, and a chamfer stub between two corners collapses into one
-   corner (inkvec `adjust_vertices_at`, `sharpen_corners`) where the edges beyond it meet near it: between two edges
-   that run side by side it is the blunt end of a thin stroke. A cubic keeps its fit, re-pinned to the joins with its
-   neighbours' tangents (two cubics meeting smoothly share the data tangent at their join, so they stay G1). The refit
-   falls back to the pinned DP fit where it would draw worse than it measured — an arc sweeping far longer than its
-   samples, a cubic whose controls leave them or that, on its own end tangents too, strays more than a pixel from one
-   of its samples.
+   point of a line and a round, or their crossing where the round passes over ¼ px from being tangent; the sample
+   itself where two lines or two rounds fail to meet near it (one of them is a short transition whose model says
+   little). The samples on a corner's anti-aliasing chamfer (`CORNER_CHAMFER`, reaching further along sharper
+   corners) carry no weight, and a chamfer stub between two corners collapses into one corner (inkvec
+   `adjust_vertices_at`, `sharpen_corners`) where the edges beyond it meet near it: between two edges that run side
+   by side it is the blunt end of a thin stroke. A cubic keeps its fit, re-pinned to the joins with its neighbours'
+   tangents (two cubics meeting smoothly share the data tangent at their join, so they stay G1). The refit falls back
+   to the pinned DP fit where it would draw worse than it measured — an arc sweeping far longer than its samples, a
+   cubic whose controls leave them or that, on its own end tangents too, strays more than a pixel from one of its
+   samples.
 
    **Illustration mode** (`smoothing > 0.5`) reads refined samples at `σ ≥ 0.2`, so higher smoothing simplifies (a
    hand-drawn outline's wobble spanned by one model), and makes every join inside a span smooth. The DP prices a chord

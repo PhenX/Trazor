@@ -1,0 +1,134 @@
+import type { GrayImage, PathCommand } from '@trazor/core'
+import type { SignedField } from '@trazor/trace'
+import { layerField } from '@trazor/trace'
+import { pathCoverage } from '../src/coverage'
+
+/** A drawing's corners (px), its outline closed from the last back to the first. */
+export type Corners = readonly (readonly [number, number])[]
+
+const INK = [30, 60, 140]
+const PAPER = [245, 240, 225]
+
+/** The outline of `corners` as path commands. */
+export function outlineOf(corners: Corners): PathCommand[] {
+  return [
+    ...corners.map(([x, y], i): PathCommand => ({ type: i === 0 ? 'M' : 'L', x, y })),
+    { type: 'Z' },
+  ]
+}
+
+/** How much of each pixel of a `size`-px square image a closed path covers. */
+export function coverageOf(path: readonly PathCommand[], size: number, scale = 1): Float64Array {
+  const n = size * size
+  const patch = { x0: 0, y0: 0, w: size, h: size, unit: 1 / scale }
+  return pathCoverage(path, { ...patch, data: new Float32Array(n), weight: new Uint8Array(n) })
+}
+
+/**
+ * A square image of `size` px enlarged twice as an enlarged image is traced:
+ * Catmull-Rom along each axis, held between the two pixels a sample falls between.
+ */
+export function doubled(image: ArrayLike<number>, size: number): Float64Array {
+  /** Double the rows of `from`, `width` pixels each, and turn the result on its side. */
+  const alongRows = (from: ArrayLike<number>, width: number): Float64Array => {
+    const rows = from.length / width
+    const out = new Float64Array(2 * from.length)
+    for (let y = 0; y < rows; y++) {
+      const at = (x: number): number => from[y * width + Math.max(0, Math.min(width - 1, x))]
+      for (let x = 0; x < 2 * width; x++) {
+        // A sample lies a quarter of a pixel to either side of a pixel's center.
+        const near = x >> 1
+        const step = x % 2 === 0 ? -1 : 1
+        const [a, b, c, d] = [at(near - step), at(near), at(near + step), at(near + 2 * step)]
+        const value = (-9 * a + 111 * b + 29 * c - 3 * d) / 128
+        out[x * rows + y] = Math.max(Math.min(b, c), Math.min(Math.max(b, c), value))
+      }
+    }
+    return out
+  }
+  return alongRows(alongRows(image, size), size)
+}
+
+/** The mask and the signed field of a coverage read as one gray channel. */
+export function grayField(
+  coverage: ArrayLike<number>,
+  size: number,
+): { mask: Uint8Array; field: GrayImage } {
+  const data = Float32Array.from(coverage, (c) => c - 0.5)
+  return {
+    mask: Uint8Array.from(data, (v) => (v >= 0 ? 1 : 0)),
+    field: { width: size, height: size, data },
+  }
+}
+
+/** The mask and the layer field of a coverage painted as one color over another, in 8-bit levels. */
+export function colorField(
+  coverage: ArrayLike<number>,
+  size: number,
+): { mask: Uint8Array; field: SignedField } {
+  const n = size * size
+  const pixels = new Uint8ClampedArray(4 * n)
+  const labels = new Int32Array(n)
+  for (let p = 0; p < n; p++) {
+    for (let c = 0; c < 3; c++) {
+      pixels[p * 4 + c] = Math.round(PAPER[c] + (INK[c] - PAPER[c]) * coverage[p])
+    }
+    pixels[p * 4 + 3] = 255
+    labels[p] = coverage[p] >= 0.5 ? 1 : 0
+  }
+  const mask = Uint8Array.from(labels)
+  const paletteRgb = Uint8Array.from([...PAPER, ...INK])
+  const field = layerField({
+    width: size,
+    height: size,
+    mask,
+    labels,
+    pixels,
+    paletteRgb,
+    label: 1,
+  })
+  return { mask, field }
+}
+
+/** The area (px²) by which a closed path drawn over a `size`-px image misses the drawing of `corners`. */
+export function missedArea(path: readonly PathCommand[], corners: Corners, size: number): number {
+  const fine = 4 * size
+  const drawn = coverageOf(path, fine, 1 / 4)
+  const meant = coverageOf(outlineOf(corners), fine, 1 / 4)
+  return drawn.reduce((sum, c, p) => sum + Math.abs(c - meant[p]), 0) / 16
+}
+
+/** The outline as a closed polyline, its curves cut into twelve. */
+export function polyline(commands: PathCommand[]): [number, number][] {
+  const points: [number, number][] = []
+  for (const c of commands) {
+    if (c.type === 'C') {
+      const [x0, y0] = points[points.length - 1]
+      for (let k = 1; k <= 12; k++) {
+        const t = k / 12
+        const u = 1 - t
+        points.push([
+          u * u * u * x0 + 3 * u * u * t * c.x1 + 3 * u * t * t * c.x2 + t * t * t * c.x,
+          u * u * u * y0 + 3 * u * u * t * c.y1 + 3 * u * t * t * c.y2 + t * t * t * c.y,
+        ])
+      }
+    } else if (c.type === 'M' || c.type === 'L') points.push([c.x, c.y])
+    else if (c.type !== 'Z') throw new Error(`unexpected ${c.type}`)
+  }
+  return points
+}
+
+/** Where a closed polyline crosses itself. */
+export function crossings(points: [number, number][]): [number, number][] {
+  const n = points.length
+  const side = (a: [number, number], b: [number, number], c: [number, number]): number =>
+    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+  const found: [number, number][] = []
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 2; j < n; j++) {
+      const [a, b, c, d] = [points[i], points[(i + 1) % n], points[j], points[(j + 1) % n]]
+      if (side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0) found.push(a)
+    }
+  }
+  return found
+}

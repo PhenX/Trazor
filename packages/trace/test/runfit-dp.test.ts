@@ -278,10 +278,17 @@ describe('run-fit dynamic program', () => {
     expect(JSON.stringify(full)).toBe(JSON.stringify(none))
   })
 
-  it('turns at every vertex of a run however many it has', () => {
-    // 400 strokes of a zigzag, each 10 px long and square to the next, sampled every pixel.
-    const strokes = 400
-    const long = 10
+  /**
+   * 400 strokes of a zigzag, each 10 px long and square to the next, then `side` px
+   * straight on along the axis they turn about, sampled every pixel; and how far a
+   * point is from that line.
+   */
+  function zigzag(side: number): {
+    geom: number[]
+    vertices: number[]
+    off: (p: [number, number]) => number
+  } {
+    const [strokes, long] = [400, 10]
     const geom: number[] = [0, 0]
     const vertices = [0]
     for (let k = 0; k < strokes; k++) {
@@ -290,8 +297,20 @@ describe('run-fit dynamic program', () => {
       }
       vertices.push((k + 1) * long)
     }
+    const end = strokes * long * Math.SQRT1_2
+    for (let i = 1; i <= side; i++) geom.push(end + i, 0)
+    if (side > 0) vertices.push(strokes * long + side)
+    const off = ([x, y]: [number, number]): number => {
+      if (x > end) return Math.abs(y)
+      const along = (x / Math.SQRT1_2 / long) % 2
+      return Math.abs(y * Math.SQRT1_2 - ((along < 1 ? along : 2 - along) * long) / 2)
+    }
+    return { geom, vertices, off }
+  }
+
+  /** The path of a run whose samples hold to 0.1 px, no vertex of which counts as a corner. */
+  function onePiece(geom: number[], vertices: number[]): [number, number][] {
     const commands = fitOpenRuns(geom, Array<number>(geom.length / 2).fill(0.1), vertices, {
-      // No vertex counts as a corner: the run is one span of the program.
       alphamax: 4 / 3,
       lambda: descriptionLambda(4000),
       tau: runTau(),
@@ -299,13 +318,24 @@ describe('run-fit dynamic program', () => {
       reach: mergeReach(true),
       stride: candidateStride(true),
     })
-    /** How far a point is from the zigzag, across its strokes. */
-    const off = ([x, y]: [number, number]): number => {
-      const along = (x / Math.SQRT1_2 / long) % 2
-      return Math.abs(y * Math.SQRT1_2 - ((along < 1 ? along : 2 - along) * long) / 2)
-    }
-    const path = samplePath([{ type: 'M', x: 0, y: 0 }, ...commands])
-    expect(Math.max(...path.map(off))).toBeLessThan(0.3)
+    return samplePath([{ type: 'M', x: 0, y: 0 }, ...commands])
+  }
+
+  it('turns at every vertex of a run however many it has', () => {
+    const { geom, vertices, off } = zigzag(0)
+    expect(Math.max(...onePiece(geom, vertices).map(off))).toBeLessThan(0.3)
+  })
+
+  it('keeps a long side straight however many vertices the run has', () => {
+    const { geom, vertices, off } = zigzag(104)
+    // The side ends on a sample a corner's anti-aliasing cut across, off its line.
+    geom[geom.length - 1] = 0.7
+    const path = onePiece(geom, vertices)
+    const side = path.filter(([x]) => x > geom[geom.length - 2] - 100)
+    expect(side.filter(([x]) => x < geom[geom.length - 2] - 12).length).toBeGreaterThan(3)
+    expect(Math.max(...side.filter(([x]) => x < geom[geom.length - 2] - 12).map(off))).toBeLessThan(
+      0.1,
+    )
   })
 
   it('pins no knot on a staircase corner held at the search’s reach', () => {

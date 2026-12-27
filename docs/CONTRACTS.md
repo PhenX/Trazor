@@ -969,10 +969,10 @@ export function closedPathToCommands(
 // λ; `coverage` is the observed coverage around a refined ring at most 64 px across, which a
 // whole-ring circle or ellipse must render no worse than the fitted outline it replaces; `tips` is the
 // observed coverage of a refined ring of any size over a window around each stub a sharp tip may have
-// left between two neighbouring polygon vertices (at most 3.5 source px apart, turning 45° as one), by
+// left between two neighboring polygon vertices (at most 3.5 source px apart, turning 45° as one), by
 // the stub's first vertex: such a stub collapses into one tip unless its two corners render that window
-// closer by 0.1 px² (absolute difference) — past the geometric smoothing range, on a ring with only two
-// corners, only where the tip renders it closer by as much; `hidden` is 1 for each ring point a
+// closer by 0.15 px² (absolute difference, by source pixel) — past the geometric smoothing range, on a
+// ring with only two corners, only where the tip renders it closer by as much; `hidden` is 1 for each ring point a
 // `setback` moved, 0 for the others: a stub collapses into a tip only between two edges that show and
 // that meet near it, and only where the way to the tip crosses no other part of the ring.
 export interface RingFit {
@@ -1011,7 +1011,8 @@ export interface CoveragePatch {
 // ring, the field and the set-back only — never on smoothing, curve optimization or the corner
 // threshold — so a caller may compute it once and re-fit it many times.
 // With a field, whose size is the image's, an edge of the polygon that runs along a side of the image
-// beside pixels covered whole (coverage 0.95 or more) lies on that side, and a vertex on it stays on it.
+// beside pixels covered whole (coverage 0.95 or more, or as much as the pixel inside where that is less)
+// lies on that side, and a vertex on it stays on it.
 // `setback` (per ring point, with a field; see refineRingToField) sets an edge hidden under a sheet
 // painted above it back beneath the sheet; such a point is fitted no tighter than a lattice point and
 // stays out of the coverage patches. `scale` (working pixels per source pixel the ring will be fitted

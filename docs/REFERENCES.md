@@ -133,7 +133,7 @@ where it is used. Keep this file up to date when adding or changing algorithms.
   chain sets back a hidden edge's shared fit, sampled about a working pixel apart
   with every segment end kept (`fittedPoints`; an arc read in its center form,
   W3C SVG 1.1 F.6.5): each point one source pixel along the normal of the chord
-  across two set-back distances of arc length either side — a centred difference
+  across two set-back distances of arc length either side — a centered difference
   over a wide stencil — where the sheet holds the set-back point and the pixel
   half a pixel past it (`setBackPoints`). A run of moved segments is refitted
   between the fit's corners, every other segment drawn as the shared fit draws

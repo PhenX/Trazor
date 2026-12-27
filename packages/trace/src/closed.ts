@@ -184,8 +184,8 @@ export function closedPathToCommands(
  */
 const POLYGON_AREA_FLOOR = 0.75
 
-/** From this level of the field on, out of ½, a pixel on the image's border is covered whole. */
-const BORDER_WHOLE = 0.45
+/** Least level of the field, as a share of the full one, at which a pixel on the image's border is covered whole. */
+const BORDER_WHOLE = 0.9
 
 /**
  * The furthest point each point of the closed `ring` may draw an edge to, for one
@@ -197,11 +197,30 @@ function borderReach(ring: FlatPoints, field: SignedField): Int32Array {
   const n = ring.length >> 1
   const furthest = new Int32Array(n + 1).fill(n)
   const at = (i: number, axis: number): number => ring[(i % n) * 2 + axis]
-  /** Whether the step from point `i` along the side at `size` on `axis` is beside a pixel covered whole. */
-  const whole = (i: number, axis: number, size: number): boolean => {
-    const pixel = [Math.min(at(i, 0), at(i + 1, 0)), Math.min(at(i, 1), at(i + 1, 1))]
-    pixel[axis] = Math.max(0, size - 1)
-    return Math.abs(field.at(pixel[0], pixel[1])) >= BORDER_WHOLE
+  /** The pixel beside the step from point `i` along the side at `size` on `axis`, `depth` pixels inside it. */
+  const beside = (i: number, axis: number, size: number, depth = 0): [number, number] => {
+    const pixel: [number, number] = [
+      Math.min(at(i, 0), at(i + 1, 0)),
+      Math.min(at(i, 1), at(i + 1, 1)),
+    ]
+    pixel[axis] = size === 0 ? depth : size - 1 - depth
+    return pixel
+  }
+  /**
+   * Whether that step is beside a pixel covered whole: as much as the one inside
+   * it where that shows less than the full level, as a dark gray does against a
+   * threshold. A field that has no color across the edge to read such a pixel by
+   * reads it by the one at the end of the stretch, `rim`.
+   */
+  const whole = (i: number, axis: number, size: number, rim: number): boolean => {
+    const [x, y] = beside(i, axis, size)
+    let level = field.at(x, y)
+    if (field.along && Number.isNaN(field.uncertainty?.(x, y) ?? 0)) {
+      const read = field.along(x, y, ...beside(rim, axis, size))
+      if (!Number.isNaN(read)) level = read
+    }
+    const inside = field.at(...beside(i, axis, size, 1)) * Math.sign(level)
+    return Math.abs(level) >= BORDER_WHOLE * (inside > 0 ? Math.min(0.5, inside) : 0.5)
   }
   for (const [axis, size] of [
     [0, 0],
@@ -214,9 +233,9 @@ function borderReach(ring: FlatPoints, field: SignedField): Int32Array {
       let to = from
       while (to < n && at(to + 1, axis) === size) to++
       let first = from
-      while (first < to && !whole(first, axis, size)) first++
+      while (first < to && !whole(first, axis, size, from)) first++
       let last = to
-      while (last > first && !whole(last - 1, axis, size)) last--
+      while (last > first && !whole(last - 1, axis, size, to - 1)) last--
       if (last > first) {
         for (let i = from - 1; i >= 0 && furthest[i] > first; i--) furthest[i] = first
         for (let i = from; i < last; i++) furthest[i] = Math.min(furthest[i], to)

@@ -3,6 +3,13 @@ import type { PathSums, QuadForm } from './sums'
 import { addQuadForms, evalQuadForm, lineQuadForm, pointSlope } from './sums'
 
 /**
+ * How far (px) a vertex on the image's border may slide along it. A flat outline
+ * moves the point it meets the border at by more than half a pixel for a small
+ * change of its slope.
+ */
+const BORDER_SLIDE = 1
+
+/**
  * Vertex adjustment (Selinger 2003, §2.3.1): each polygon vertex moves to the
  * point minimizing the summed squared distance to the best-fit lines of its
  * two incident edges, constrained to the unit square centered on the original
@@ -15,8 +22,8 @@ import { addQuadForms, evalQuadForm, lineQuadForm, pointSlope } from './sums'
  * the endpoints stay exactly at their lattice positions.
  *
  * `image` is the size of the image the points were read in. Its border cuts the
- * drawing off: a vertex on it only slides along it, and an edge that runs along it
- * stays there however flat the outline that meets it.
+ * drawing off: a vertex on it only slides along it (`BORDER_SLIDE`), and an edge
+ * that runs along it stays there however flat the outline that meets it.
  */
 export function adjustVertices(
   points: FlatPoints,
@@ -36,8 +43,9 @@ export function adjustVertices(
     edgeQ[k] = lineQuadForm(cx, cy, dx, dy)
   }
 
-  /** How far a vertex may move from `v`, on an axis the image spans to `size`. */
-  const reach = (v: number, size = Infinity): number => (image && (v <= 0 || v >= size) ? 0 : 0.5)
+  /** Whether `v` lies on the border of the image, on an axis it spans to `size`. */
+  const isBorder = (v: number, size = Infinity): boolean =>
+    image !== undefined && (v <= 0 || v >= size)
 
   for (let k = 0; k < m; k++) {
     const wx = points[vertexIdx[k] * 2]
@@ -58,7 +66,10 @@ export function adjustVertices(
     }
 
     const Q = addQuadForms(qPrev, qNext)
-    const [x, y] = minimizeInBox(Q, wx, wy, reach(wx, image?.width), reach(wy, image?.height))
+    const onX = isBorder(wx, image?.width)
+    const onY = isBorder(wy, image?.height)
+    const along = onX || onY ? BORDER_SLIDE : 0.5
+    const [x, y] = minimizeInBox(Q, wx, wy, onX ? 0 : along, onY ? 0 : along)
     out[k * 2] = x
     out[k * 2 + 1] = y
   }

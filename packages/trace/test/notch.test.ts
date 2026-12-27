@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import type { BinaryMask, GrayImage, PathCommand } from '@trazor/core'
+import type { BinaryMask, GrayImage } from '@trazor/core'
 import { decomposeMask, polygonToCommands, ringPolygon } from '@trazor/trace'
 import { ringCrossing } from '../src/potrace/runfit'
+import { crossings, polyline } from './shape-helpers'
 
 const SIZE = 64
 
@@ -43,41 +44,6 @@ function notched(notch: Notch): { mask: BinaryMask; field: GrayImage } {
     mask: { width: SIZE, height: SIZE, data: mask },
     field: { width: SIZE, height: SIZE, data },
   }
-}
-
-/** The outline as a closed polyline, its curves cut into twelve. */
-function polyline(commands: PathCommand[]): [number, number][] {
-  const points: [number, number][] = []
-  for (const c of commands) {
-    if (c.type === 'C') {
-      const [x0, y0] = points[points.length - 1]
-      for (let k = 1; k <= 12; k++) {
-        const t = k / 12
-        const u = 1 - t
-        points.push([
-          u * u * u * x0 + 3 * u * u * t * c.x1 + 3 * u * t * t * c.x2 + t * t * t * c.x,
-          u * u * u * y0 + 3 * u * u * t * c.y1 + 3 * u * t * t * c.y2 + t * t * t * c.y,
-        ])
-      }
-    } else if (c.type === 'M' || c.type === 'L') points.push([c.x, c.y])
-    else if (c.type !== 'Z') throw new Error(`unexpected ${c.type}`)
-  }
-  return points
-}
-
-/** Where a closed polyline crosses itself. */
-function crossings(points: [number, number][]): [number, number][] {
-  const n = points.length
-  const side = (a: [number, number], b: [number, number], c: [number, number]): number =>
-    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
-  const found: [number, number][] = []
-  for (let i = 0; i < n; i++) {
-    for (let j = i + 2; j < n; j++) {
-      const [a, b, c, d] = [points[i], points[(i + 1) % n], points[j], points[(j + 1) % n]]
-      if (side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0) found.push(a)
-    }
-  }
-  return found
 }
 
 /** The sides of each would meet in the stem it leaves, or past it. */
@@ -150,7 +116,10 @@ describe('ringCrossing — whether a straight way crosses a ring', () => {
     expect(crosses(150, 21, [20.5, 1], [20.5, -1])).toBe(true)
   })
 
-  it.each([5.5, 20.5, 38.5])('sees an edge far from where the stretch starts (%f px)', (x) => {
-    expect(crosses(0, n - 1, [x, 0.3], [x, -0.3])).toBe(true)
-  })
+  it.each([5.5, 20.5, 20.7, 38.5])(
+    'sees an edge far from where the stretch starts (%f px)',
+    (x) => {
+      expect(crosses(0, n - 1, [x, 0.3], [x, -0.3])).toBe(true)
+    },
+  )
 })
