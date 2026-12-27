@@ -794,10 +794,11 @@ function readStroke(
     const { t, resid2, apart2, color } = inkBlend(scene, p, ink, a, b)
     cover[j] = t
     if (resid2 <= edgeReach2(scene, apart2)) explained++
+    // Not enough of them, were all the ones to come blends.
+    if (explained + size - 1 - j < STROKE_EXPLAINED * size) return null
     apart += Math.sqrt(apart2) / size
     for (let m = 0; m < 3; m++) off[m] += (px[p * 4 + m] - color[m]) / size
   }
-  if (explained < STROKE_EXPLAINED * size) return null
   if (off[0] ** 2 + off[1] ** 2 + off[2] ** 2 > meanReach2Of(apart ** 2)) return null
   const inked = new Set(pixels.filter((_, j) => cover[j] >= 0.5))
   // The way from the ink: each round of `front` is one working pixel farther.

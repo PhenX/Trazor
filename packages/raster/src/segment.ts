@@ -1784,8 +1784,9 @@ function rescueMarkerlessFeatures(
    * farther from both than they are from each other — a mixture of its sides (a
    * ramp sliver) is not. Returns the share of pixels that are an
    * extreme on some axis, and the mean distance to the nearer side (for ordering).
+   * It stops where that share can no longer reach `least`, both read so far.
    */
-  const judge = (id: number): { extreme: number; contrast: number } => {
+  const judge = (id: number, least: number): { extreme: number; contrast: number } => {
     const start = blobStart[id]
     const len = blobLen[id]
     const bL = cmL[id]
@@ -1807,6 +1808,7 @@ function rescueMarkerlessFeatures(
     let sum = 0
     let seen = 0
     for (let k = 0; k < len; k++) {
+      if ((extreme + len - k) / len < least) break
       const p = order[start + k]
       const px = p - ((p / w) | 0) * w
       const py = (p / w) | 0
@@ -1869,13 +1871,13 @@ function rescueMarkerlessFeatures(
 
   // Order most-contrasting first (judged against the original markers).
   const ext = new Float64Array(blobs)
-  for (const id of cand) ext[id] = judge(id).contrast
+  for (const id of cand) ext[id] = judge(id, 0).contrast
   cand.sort((x, y) => ext[y] - ext[x] || x - y)
 
   // ---- 3. Promote each qualifying blob, writing it into `region` as it goes ----
   const out: RescuedFeature[] = []
   for (const id of cand) {
-    if (judge(id).extreme < RESCUE_ENCLOSURE) continue
+    if (judge(id, RESCUE_ENCLOSURE).extreme < RESCUE_ENCLOSURE) continue
     const newId = regionCount + out.length
     const start = blobStart[id]
     const end = start + blobLen[id]
