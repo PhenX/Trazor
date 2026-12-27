@@ -301,7 +301,8 @@ export function returnSeamPixels(
 // of the image's edges (default Infinity: not known, no such test). Where under half its pixels lie there, a
 // line may hold a color near A's or B's between two such rims: the change per pixel over 4t(1 − t), t the
 // coverage (up to 0.95 of either color), must then reach 0.6 of `slope` on three quarters of the band too;
-// a pixel past that share of a color and over 24 levels from it is level: ink darker than a dark fill.
+// a pixel over 24 levels beyond a color, or as far from it and darker in every channel (within 8 levels),
+// is level: ink darker than a dark fill.
 // Each pixel goes to A where its coverage
 // of A is ≥ ½, else to B; two passes. A thin hair bordered only by one lighter field and by darker
 // outlines (each ≤ a quarter of its border) whose outline contacts span half its extent and whose

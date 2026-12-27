@@ -26,6 +26,7 @@ import {
   meanReach2Of,
   medianOf,
   paletteBlend,
+  pastOwn,
   project,
   reach2Of,
   slopeAcross,
@@ -337,25 +338,6 @@ function returnLines(scene: Scene): number {
   }
   addRims(scene, moves, ink)
   return apply(labels, moves)
-}
-
-/**
- * How far past the color of label `own` pixel `p` lies, seen from that of `other`,
- * as a share of the distance between the two: negative short of it.
- */
-function pastOwn(
-  px: Uint8ClampedArray,
-  p: number,
-  paletteRgb: Uint8Array,
-  own: number,
-  other: number,
-): number {
-  let past = 0
-  for (let m = 0; m < 3; m++) {
-    const o = paletteRgb[own * 3 + m]
-    past += (px[p * 4 + m] - o) * (o - paletteRgb[other * 3 + m])
-  }
-  return past / gap2(paletteRgb, own, other)
 }
 
 /**

@@ -446,10 +446,13 @@ const EDGE_MIDDLE = 0.75
 const EDGE_END = 0.95
 
 /**
- * How far (sRGB levels) a pixel past `EDGE_END` of a color may be from it and still
- * be that color, as noise takes it; one further off has a color of its own.
+ * How far (sRGB levels) a pixel may lie beyond the color of a side and still be
+ * that color, as noise takes it; one further on has a color of its own.
  */
 const EDGE_END_REACH = 24
+
+/** How much brighter (sRGB levels) noise makes a channel of an ink darker than a color. */
+const DARKER_NOISE = 8
 
 /**
  * Least slope of the levelest quarter of a band that lies mostly past
@@ -494,18 +497,47 @@ function changeAt(
   return Math.hypot(along(1, x > 0, x + 1 < w), along(w, p >= w, p + w < w * h))
 }
 
-/** Whether pixel `p` lies within `reach` (sRGB levels) of the color of label `l`. */
-function isColor(
+/**
+ * How far past the color of label `own` pixel `p` lies, seen from that of `other`,
+ * as a share of the distance between the two: negative short of it.
+ */
+export function pastOwn(
   px: Uint8ClampedArray,
   p: number,
   paletteRgb: Uint8Array,
-  l: number,
-  reach: number,
+  own: number,
+  other: number,
+): number {
+  let past = 0
+  for (let m = 0; m < 3; m++) {
+    const o = paletteRgb[own * 3 + m]
+    past += (px[p * 4 + m] - o) * (o - paletteRgb[other * 3 + m])
+  }
+  return past / gap2(paletteRgb, own, other)
+}
+
+/**
+ * Whether pixel `p` has a color of its own past that of label `own` at an edge
+ * with `other`: `EDGE_END_REACH` levels further on, or as far from it and darker
+ * in every channel, as black is beside a dark red whatever lies across. A pixel
+ * off to another side is the edge's own, its chroma smeared by compression.
+ */
+function liesPast(
+  px: Uint8ClampedArray,
+  p: number,
+  paletteRgb: Uint8Array,
+  own: number,
+  other: number,
 ): boolean {
-  const dr = px[p * 4] - paletteRgb[l * 3]
-  const dg = px[p * 4 + 1] - paletteRgb[l * 3 + 1]
-  const db = px[p * 4 + 2] - paletteRgb[l * 3 + 2]
-  return dr * dr + dg * dg + db * db <= reach * reach
+  const past = pastOwn(px, p, paletteRgb, own, other)
+  if (past * Math.sqrt(gap2(paletteRgb, own, other)) > EDGE_END_REACH) return true
+  let off = 0
+  for (let m = 0; m < 3; m++) {
+    const d = px[p * 4 + m] - paletteRgb[own * 3 + m]
+    if (d > DARKER_NOISE) return false
+    off += d * d
+  }
+  return off > EDGE_END_REACH * EDGE_END_REACH
 }
 
 /** The middle one of `values`, the higher of two. */
@@ -522,9 +554,9 @@ export const medianOf = (values: readonly number[]): number =>
  * near that of one side, and its rims alone lie in the middle: its other pixels
  * tell too (`LEVEL_STEEPNESS`). On an edge the slope falls with the share `t` of a
  * color as `4t(1 − t)`, the slope of a logistic curve, so each one's is divided
- * by that; past `EDGE_END` it says nothing where the pixel has that side's color,
- * and is level where it lies beyond it (`EDGE_END_REACH`), as black does beside a
- * dark fill. Where the slope is unknown it is steep.
+ * by that; past `EDGE_END` it says nothing, unless the pixel lies past that side's
+ * color ({@link liesPast}), where it is level. Where the slope is unknown it is
+ * steep.
  */
 export function isSteep(
   px: Uint8ClampedArray,
@@ -542,7 +574,9 @@ export function isSteep(
     const { t } = blendOf(px, p, paletteRgb, a, b)
     const most = Math.max(t, 1 - t)
     if (most > EDGE_END) {
-      if (!isColor(px, p, paletteRgb, t > 0.5 ? a : b, EDGE_END_REACH)) all.push(0)
+      if (t > 0.5 ? liesPast(px, p, paletteRgb, a, b) : liesPast(px, p, paletteRgb, b, a)) {
+        all.push(0)
+      }
       continue
     }
     const slope = changeAt(px, labels, paletteRgb, p, a, b)

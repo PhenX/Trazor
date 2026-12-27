@@ -5,6 +5,8 @@ import { isSteep, slopeAcross } from '../src/mixture'
 import { rasterOf } from './helpers'
 import type { Rgba } from './helpers'
 
+type Rgb = [number, number, number]
+
 /** Count pixels per label. */
 function census(labels: LabelMap): number[] {
   const out = new Array(labels.count).fill(0)
@@ -239,22 +241,37 @@ describe('isSteep', () => {
     expect(steep(line, [9, 10, 11, 12], 0.25)).toBe(false)
   })
 
-  it('is false for a line past the darker color, unless it is as near that as grain takes it', () => {
-    // White, a rim, two columns of `ink` and a fill 40 levels bright.
-    const past = (ink: number): boolean => {
-      const [w, h] = [12, 9]
-      const image = rasterOf(w, h, (x) => {
-        const v = x < 4 ? 250 : x === 4 ? 145 : x < 7 ? ink : 40
-        return [v, v, v, 255]
-      })
-      const labels: LabelMap = { width: w, height: h, data: new Int32Array(w * h), count: 2 }
-      const pixels = Array.from({ length: h }, (_, y) => [4, 5, 6].map((x) => y * w + x)).flat()
-      const colors = Uint8Array.from([250, 250, 250, 40, 40, 40])
-      return isSteep(image.data, labels, colors, pixels, () => [0, 1], 0.5)
-    }
-    expect(past(24)).toBe(false)
-    expect(past(28)).toBe(true)
-  })
+  it.each([false, true])(
+    'is false for a line past the color of a fill, not for its smeared rim (sides swapped: %s)',
+    (swapped) => {
+      // A ground, a rim, two columns of `ink` and a fill.
+      const past = (ground: Rgb, fill: Rgb, ink: Rgb): boolean => {
+        const [w, h] = [12, 9]
+        const rim = ground.map((v, k) => (v + fill[k]) / 2)
+        const image = rasterOf(w, h, (x) => {
+          const [r, g, b] = x < 4 ? ground : x === 4 ? rim : x < 7 ? ink : fill
+          return [r, g, b, 255]
+        })
+        const labels: LabelMap = { width: w, height: h, data: new Int32Array(w * h), count: 2 }
+        const pixels = Array.from({ length: h }, (_, y) => [4, 5, 6].map((x) => y * w + x)).flat()
+        const colors = Uint8Array.from(swapped ? [...fill, ...ground] : [...ground, ...fill])
+        return isSteep(image.data, labels, colors, pixels, () => [0, 1], 0.5)
+      }
+      const WHITE: Rgb = [250, 250, 250]
+      const GRAY: Rgb = [40, 40, 40]
+      expect(past(WHITE, GRAY, [24, 24, 24])).toBe(false)
+      expect(past(WHITE, GRAY, [28, 28, 28])).toBe(true)
+      // White beside a light gray.
+      expect(past(GRAY, [215, 215, 215], WHITE)).toBe(false)
+      // Black beside a dark red, off the way from a blue ground: a line. As far off, brighter in one channel: a rim.
+      const SKY: Rgb = [60, 170, 240]
+      const RED: Rgb = [45, 0, 0]
+      expect(past(SKY, RED, [0, 0, 0])).toBe(false)
+      expect(past(SKY, RED, [0, 8, 8])).toBe(false)
+      expect(past(SKY, RED, [22, 0, 0])).toBe(true)
+      expect(past(SKY, RED, [10, 16, 0])).toBe(true)
+    },
+  )
 
   it('is true where nothing tells, all of the band in one of the two colors', () => {
     const faint = (x: number): number => (x < 9 ? 1 : x < 13 ? 0.97 : 0)
