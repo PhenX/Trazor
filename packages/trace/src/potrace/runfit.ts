@@ -831,7 +831,7 @@ export function tipWindows(
 }
 
 /** Difference (px²) in {@link tipMisfit} too small to tell a tip from the two corners of its stub. */
-const TIP_DOUBT = 0.15
+const TIP_DOUBT = 0.05
 
 /** How far (px) {@link tipMisfit} draws the two edges back from the tip. */
 const TIP_SIDES = 12

@@ -151,34 +151,58 @@ function enclosedSign(ring: FlatPoints, f: SignedField): number {
 
 /**
  * What `f` reads over the `w` × `h` pixels from (`x0`, `y0`), in rows. A pixel away
- * from the edge holds a value the field filled in: it is read between the two colors
- * of the nearest one the field measured, `EDGE_NEAR` pixels away at most along either
- * axis, so that the faint end of a tip still shows its ink.
+ * from the edge holds a value the field filled in, though the faint end of a tip
+ * still shows its ink there. Up to `EDGE_NEAR` pixels out from those the field
+ * measured, one ring after another, such a pixel is read between the two colors of
+ * the measured one its neighbor was read by: where it is a blend of them, and no
+ * further from the filled-in value than that neighbor. Ink fades along a tip; what
+ * shows again past a gap is another shape.
  */
 function levelsOver(f: SignedField, x0: number, y0: number, w: number, h: number): Float32Array {
   const levels = new Float32Array(w * h)
-  const filled = new Uint8Array(w * h)
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      levels[y * w + x] = f.at(x0 + x, y0 + y)
-      if (Number.isNaN(f.uncertainty?.(x0 + x, y0 + y) ?? 0)) filled[y * w + x] = 1
-    }
+  /** The measured pixel each one is read by, -1 for none. */
+  const by = new Int32Array(w * h)
+  let ring: number[] = []
+  for (let p = 0; p < w * h; p++) {
+    const x = x0 + (p % w)
+    const y = y0 + Math.floor(p / w)
+    levels[p] = f.at(x, y)
+    const measured = !Number.isNaN(f.uncertainty?.(x, y) ?? 0)
+    by[p] = measured ? p : -1
+    if (measured) ring.push(p)
   }
   if (!f.along) return levels
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      if (filled[y * w + x] === 0) continue
-      let nearest = Infinity
-      for (let ny = Math.max(0, y - EDGE_NEAR); ny <= Math.min(h - 1, y + EDGE_NEAR); ny++) {
-        for (let nx = Math.max(0, x - EDGE_NEAR); nx <= Math.min(w - 1, x + EDGE_NEAR); nx++) {
-          const away = (nx - x) * (nx - x) + (ny - y) * (ny - y)
-          if (away >= nearest || filled[ny * w + nx] === 1) continue
-          const level = f.along(x0 + x, y0 + y, x0 + nx, y0 + ny)
-          if (Number.isNaN(level)) continue
-          levels[y * w + x] = level
-          nearest = away
+  /** The neighbor each pixel of the next ring is read by: the one furthest from the filled-in value. */
+  const from = new Int32Array(w * h).fill(-1)
+  for (let r = 1; r <= EDGE_NEAR && ring.length > 0; r++) {
+    const next: number[] = []
+    for (const q of ring) {
+      const x = q % w
+      const y = (q - x) / w
+      for (let ny = Math.max(0, y - 1); ny <= Math.min(h - 1, y + 1); ny++) {
+        for (let nx = Math.max(0, x - 1); nx <= Math.min(w - 1, x + 1); nx++) {
+          const p = ny * w + nx
+          if (by[p] >= 0) continue
+          if (from[p] < 0) next.push(p)
+          else if (Math.abs(levels[q] - levels[p]) <= Math.abs(levels[from[p]] - levels[p]))
+            continue
+          from[p] = q
         }
       }
+    }
+    ring = []
+    for (const p of next) {
+      const at = by[from[p]]
+      const most = Math.abs(levels[from[p]] - levels[p])
+      from[p] = -1
+      const [x, y] = [x0 + (p % w), y0 + Math.floor(p / w)]
+      const [rx, ry] = [x0 + (at % w), y0 + Math.floor(at / w)]
+      if (f.blends && !f.blends(x, y, rx, ry)) continue
+      const level = f.along(x, y, rx, ry)
+      if (Number.isNaN(level) || Math.abs(level - levels[p]) > most) continue
+      by[p] = at
+      levels[p] = level
+      ring.push(p)
     }
   }
   return levels

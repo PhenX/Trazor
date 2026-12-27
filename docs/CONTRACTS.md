@@ -974,7 +974,7 @@ export function closedPathToCommands(
 // observed coverage of a refined ring of any size over a window around each stub a sharp tip may have
 // left between two neighboring polygon vertices (at most 3.5 source px apart, turning 45° as one), by
 // the stub's first vertex: such a stub collapses into one tip unless its two corners render that window
-// closer by 0.15 px² (absolute difference, by source pixel) — past the geometric smoothing range, on a
+// closer by 0.05 px² (absolute difference, by source pixel) — past the geometric smoothing range, on a
 // ring with only two corners, only where the tip renders it closer by as much; `hidden` is 1 for each ring point a
 // `setback` moved, 0 for the others: a stub collapses into a tip only between two edges that show and
 // that meet near it, and only where the way to the tip crosses no other part of the ring.
@@ -998,7 +998,8 @@ export interface TipCoverage {
 // hole's patch is the hole's coverage), over the ring's lattice box plus 2 px: `data[(y − y0)·w + x − x0]`
 // in [0, 1]; `weight` is 1 within 1.5 px of a sample the field moved off the lattice (a measured edge) and
 // 0 elsewhere. A pixel the field fills in (`uncertainty` NaN) up to 3 px from one it measured is read
-// `along` that one's two colors.
+// `along` that one's two colors, where it `blends` them and lies no further from the filled-in value than
+// the pixel before it on the way out.
 export interface CoveragePatch {
   x0: number
   y0: number
@@ -1017,8 +1018,10 @@ export interface CoveragePatch {
 // With a field, whose size is the image's, an edge of the polygon that runs along a side of the image
 // beside pixels covered whole (coverage 0.95 or more, or as much as the pixel inside where that is less)
 // lies on that side, and a vertex on it stays on it. A side of the shape that meets such an edge runs
-// straight to it: the short edge that would lead from its line to the lattice point there is left out,
-// and `geom` meets the border where the polygon does.
+// straight to it: a last short edge from its line to the lattice point there is left out where the ring's
+// points along it lie on that line (0.25 px, or half a pixel's width across the line for one still on the
+// lattice) and the line meets the border within 1 px of that point — unless it starts at the ring's first
+// vertex or only three vertices would be left with it. `geom` meets the border where the polygon does.
 // `setback` (per ring point, with a field; see refineRingToField) sets an edge hidden under a sheet
 // painted above it back beneath the sheet; such a point is fitted no tighter than a lattice point and
 // stays out of the coverage patches. `scale` (working pixels per source pixel the ring will be fitted
@@ -1063,7 +1066,8 @@ export function refineRingToField(
 // coverage noise of a value (image noise over the contrast of the colors it was unmixed between),
 // `NaN` for a value the field fills in rather than reads from the image; `along(x, y, rx, ry)`, where
 // present, reads pixel (x, y) between the two colors the field reads pixel (rx, ry) between (`NaN`
-// where (rx, ry) is not read from the image); `underlaid(x, y)`, where present, tells whether pixel
+// where (rx, ry) is not read from the image); `blends(x, y, rx, ry)`, where present, tells whether pixel
+// (x, y) is a blend of those two colors; `underlaid(x, y)`, where present, tells whether pixel
 // (x, y), outside the boundary, holds a label painted more than one stacked layer below the one inside,
 // so a layer painted between them may run its own edge beneath this one, set back from the lattice.
 export interface SignedField {
@@ -1072,6 +1076,7 @@ export interface SignedField {
   at(x: number, y: number): number
   uncertainty?(x: number, y: number): number
   along?(x: number, y: number, rx: number, ry: number): number
+  blends?(x: number, y: number, rx: number, ry: number): boolean
   underlaid?(x: number, y: number): boolean
 }
 // Sub-pixel boundary field of one stacked layer, in [-0.5, 0.5] (positive inside `mask`): a color edge
@@ -1083,7 +1088,9 @@ export interface SignedField {
 // base layer: each inside pixel's own). Its `uncertainty` is the image noise (Immerkær's Laplacian
 // estimate of the working image's luma) over the contrast of the projected pair, the noise alone for
 // an alpha reading, and `NaN` for a pixel with no neighbour across the mask or two coincident colors;
-// its `along` reads any pixel between the pair a rim pixel is read between. With `position` (each
+// its `along` reads any pixel between the pair a rim pixel is read between, and its `blends` takes a pixel
+// for their blend within 12 sRGB levels, or a fifth of the pair's distance, of the line between the two.
+// With `position` (each
 // label's paint position among the stacked base layers, −1 none) and `layer` (this base layer's), its
 // `underlaid` is true at a pixel outside the mask whose label paints below `layer − 1`; without them
 // (an island) it is false.

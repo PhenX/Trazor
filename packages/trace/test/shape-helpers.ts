@@ -62,10 +62,29 @@ export function grayField(
   }
 }
 
-/** The mask and the layer field of a coverage painted as one color over another, in 8-bit levels. */
+/** The pixels of `mask`, a `size`-px square, joined to pixel `from` along rows and columns. */
+function areaAround(mask: Uint8Array, size: number, from: number): Uint8Array {
+  const area = new Uint8Array(mask.length)
+  const stack = [from]
+  for (let p = stack.pop(); p !== undefined; p = stack.pop()) {
+    if (mask[p] === 0 || area[p] === 1) continue
+    area[p] = 1
+    if (p % size > 0) stack.push(p - 1)
+    if (p % size < size - 1) stack.push(p + 1)
+    if (p >= size) stack.push(p - size)
+    if (p < size * (size - 1)) stack.push(p + size)
+  }
+  return area
+}
+
+/**
+ * The mask and the layer field of a coverage painted as one color over another, in
+ * 8-bit levels: of all that color covers, or of its area around pixel `from`.
+ */
 export function colorField(
   coverage: ArrayLike<number>,
   size: number,
+  from?: number,
 ): { mask: Uint8Array; field: SignedField } {
   const n = size * size
   const pixels = new Uint8ClampedArray(4 * n)
@@ -77,7 +96,8 @@ export function colorField(
     pixels[p * 4 + 3] = 255
     labels[p] = coverage[p] >= 0.5 ? 1 : 0
   }
-  const mask = Uint8Array.from(labels)
+  const covered = Uint8Array.from(labels)
+  const mask = from === undefined ? covered : areaAround(covered, size, from)
   const paletteRgb = Uint8Array.from([...PAPER, ...INK])
   const field = layerField({
     width: size,

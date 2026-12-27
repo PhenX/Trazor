@@ -143,6 +143,16 @@ const STROKES: [string, Corners, number][] = [
     ],
     4,
   ],
+  [
+    'nearly upright',
+    [
+      [27.2, 64],
+      [29.6, 0],
+      [24.4, 0],
+      [22.1, 64],
+    ],
+    4,
+  ],
 ]
 
 describe('an outline that meets the image border', () => {
@@ -152,6 +162,18 @@ describe('an outline that meets the image border', () => {
       const outline = traced(mask, field, 64, 'spline', smoothing)
       expect(missedArea(outline, corners, 64), `smoothing ${smoothing}`).toBeLessThan(most)
     }
+  })
+
+  it('runs straight to it from a side with hard edges, read off the lattice', () => {
+    const stroke: Corners = [
+      [47.2, 0],
+      [49.9, 0],
+      [43.3, 64],
+      [40.6, 64],
+    ]
+    const hard = coverageOf(outlineOf(stroke), 64).map((c) => (c >= 0.5 ? 1 : 0))
+    const { mask, field } = colorField(hard, 64)
+    expect(missedArea(traced(mask, field, 64, 'spline', 0.6), stroke, 64)).toBeLessThan(5)
   })
 
   it('keeps the bend where the side would meet it far off, or is a curve', () => {
@@ -197,6 +219,16 @@ describe('an outline that meets the image border', () => {
       const { mask, field } = grayField(coverageOf(outlineOf(corners), 64), 64)
       expect(missedArea(traced(mask, field, 64, 'spline', 0.25), corners, 64)).toBeLessThan(most)
     }
+    // Its first point lies on the border, beside the bend.
+    const corner: Corners = [
+      [23.1, 64],
+      [64, 0.9],
+      [64, 0],
+      [63.2, 0],
+      [21.7, 64],
+    ]
+    const { mask, field } = colorField(coverageOf(outlineOf(corner), 64), 64)
+    expect(missedArea(traced(mask, field, 64, 'spline', 0.6), corner, 64)).toBeLessThan(13)
   })
 
   it.each(CUT_OFF)('is drawn where it is on a color edge: %s', (_, corners, size, most) => {

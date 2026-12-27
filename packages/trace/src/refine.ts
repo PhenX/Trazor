@@ -32,6 +32,11 @@ export interface SignedField {
    */
   along?(x: number, y: number, rx: number, ry: number): number
   /**
+   * Whether the pixel at (x, y) is a blend of those two colors; one of another
+   * shape is none, though `along` reads it between them all the same.
+   */
+  blends?(x: number, y: number, rx: number, ry: number): boolean
+  /**
    * Whether pixel (x, y), outside the boundary, holds a label painted more
    * than one stacked layer below the one inside: a layer painted between the
    * two may then run its own edge beneath this one, set back from the lattice.
@@ -814,6 +819,14 @@ export interface LayerFieldSource {
 }
 
 /**
+ * How far (sRGB levels, and as a share of the way between the two) a pixel may lie
+ * from the blends of two colors and be one of them: compression moves an edge's
+ * pixels by a share of its contrast.
+ */
+const BLEND_REACH = 12
+const BLEND_SHARE = 0.2
+
+/**
  * Sub-pixel boundary field of one stacked layer, in [-0.5, 0.5]: positive
  * inside the layer's mask, negative outside, zero at the true edge. An edge of
  * the mask is a color edge with the label across it — the pixel's coverage
@@ -836,7 +849,8 @@ export interface LayerFieldSource {
  * the pair a pixel was projected between (the noise alone for an alpha
  * reading), and `NaN` where the value is filled in: a pixel with no neighbor
  * across the mask, or two coincident colors. {@link SignedField.along} reads
- * any pixel between the pair a rim pixel was projected between. Given the base
+ * any pixel between the pair a rim pixel was projected between, and
+ * {@link SignedField.blends} tells whether it is one of their blends. Given the base
  * layers' paint positions, {@link SignedField.underlaid} reports a pixel
  * outside the mask whose label paints more than one layer below this one.
  */
@@ -879,6 +893,19 @@ export function layerField(src: LayerFieldSource): SignedField {
     if (noise < 0) noise = imageNoiseOf(pixels, w, h)
     return noise
   }
+  /** The two labels {@link pairAt} found last, the layer's own first. */
+  const pair = [0, 0]
+  /** Finds the labels pixel (`rx`, `ry`) is read between; false where it is not read from the image. */
+  const pairAt = (rx: number, ry: number): boolean => {
+    const r = ry * w + rx
+    const inside = mask[r] !== 0
+    const q = across(r, rx, ry, inside ? 0 : 1)
+    if (q < 0) return false
+    const [owner, facing] = inside ? [r, q] : [q, r]
+    pair[0] = label >= 0 ? label : labels[owner]
+    pair[1] = labels[facing]
+    return pair[0] >= 0 && pair[1] >= 0
+  }
   /** Coverage uncertainty of a projection between labels `a` and `b`; NaN for coincident colors. */
   const pairUncertainty = (a: number, b: number): number => {
     const dr = paletteRgb[a * 3] - paletteRgb[b * 3]
@@ -913,25 +940,25 @@ export function layerField(src: LayerFieldSource): SignedField {
       return project(p, own, l, -0.5)
     },
     along(x: number, y: number, rx: number, ry: number): number {
-      const r = ry * w + rx
-      const l = labels[r]
-      let own: number
-      let other: number
-      if (mask[r] !== 0) {
-        const q = across(r, rx, ry, 0)
-        if (q < 0 || labels[q] < 0) return Number.NaN
-        own = label >= 0 ? label : l
-        other = labels[q]
-      } else {
-        if (l < 0) return Number.NaN
-        const q = across(r, rx, ry, 1)
-        if (q < 0) return Number.NaN
-        own = label >= 0 ? label : labels[q]
-        other = l
-      }
-      if (own < 0) return Number.NaN
-      const c = coverageOf(pixels, (y * w + x) * 4, paletteRgb, own * 3, other * 3)
+      if (!pairAt(rx, ry)) return Number.NaN
+      const c = coverageOf(pixels, (y * w + x) * 4, paletteRgb, pair[0] * 3, pair[1] * 3)
       return c < 0 ? Number.NaN : c - 0.5
+    },
+    blends(x: number, y: number, rx: number, ry: number): boolean {
+      if (!pairAt(rx, ry)) return false
+      const [own, other] = pair
+      const p = (y * w + x) * 4
+      const c = coverageOf(pixels, p, paletteRgb, own * 3, other * 3)
+      if (c < 0) return false
+      let off2 = 0
+      let apart2 = 0
+      for (let m = 0; m < 3; m++) {
+        const b = paletteRgb[other * 3 + m]
+        const d = paletteRgb[own * 3 + m] - b
+        off2 += (pixels[p + m] - b - c * d) ** 2
+        apart2 += d * d
+      }
+      return off2 <= Math.max(BLEND_REACH ** 2, BLEND_SHARE ** 2 * apart2)
     },
     underlaid(x: number, y: number): boolean {
       if (position === undefined || layer === undefined) return false

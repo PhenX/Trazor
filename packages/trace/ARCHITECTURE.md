@@ -61,7 +61,11 @@ Implemented from Selinger 2003, clean-room. For one crack ring:
      half-plane coverage of a unit square (no bias towards the ½ grid, where a bilinear root-find leaves a slanted edge
      ~0.15 px fat) and a ridge or soft profile falling back to a root-find. The refined positions feed the moment sums,
      the vertex adjustment and the run fitter's samples, so each segment tracks the true anti-aliased edge instead of the
-     staircase. Hard edges (no partial pixel) and the image border are left on the lattice. A caller may pass a per-point
+     staircase. Hard edges (no partial pixel) and the image border are left on the lattice. A side that meets an edge
+     along the border then runs straight to it (`sidesToBorder` in `closed.ts`): the lattice point where the ring reaches
+     the border lies up to a pixel off the side's line, and the polygon's short edge from the line to it is dropped where
+     the ring's points along it lie on that line and the line meets the border within a pixel of the lattice point. The
+     ring's points on the border move with the vertex. A caller may pass a per-point
      **set-back**, added along the same normal after the search: the engine sets a stacked base layer's edge back up to a
      pixel beneath a sheet painted above it wherever that sheet reaches the base's outline, so the hidden edge follows the
      sheet's true edge at depth instead of coinciding with it. A set-back point is fitted no tighter than a lattice point
@@ -114,10 +118,12 @@ precision) ≈ 8.5` at 512 px, a span admissible only when every sample lies wit
    image shows the two corners instead (`tipMisfit`). What ends at a stub may as well be blunt or round, and the meeting
    point of its edges then lies well past the pixels: the edges meeting at the tip and the same edges joined by the stub
    are both rendered over the coverage observed around the stub (`RingFit.tips`, kept by the polygon stage for each
-   short polygon edge that turns as a pair, `tipWindows`) and compared in absolute difference over the source pixels
+   short polygon edge that turns as a pair, `tipWindows`; the faint end of a tip lies past the pixels the field measures,
+   so those up to 3 px out are read between the two colors of the edge beside them as long as they are a blend of the two
+   and the ink only fades) and compared in absolute difference over the source pixels
    around the triangle between them, where a sliver drawn over pixels that show none costs the area it covers. The tip
-   stands unless it is 0.15 px² worse. Past the geometric range, on a ring with only two corners — which may be the
-   shoulders of a round the polygon cut short — it stands only where it is 0.15 px² better.
+   stands unless it is 0.05 px² worse. Past the geometric range, on a ring with only two corners — which may be the
+   shoulders of a round the polygon cut short — it stands only where it is 0.05 px² better.
    The samples must turn there too:
    around a small round — a stroke's cap — the lattice polygon turns ~45° at every vertex while the refined samples run
    smooth, and a corner there draws the cap as a pointed arch. So each side's tangent at the vertex is read from that

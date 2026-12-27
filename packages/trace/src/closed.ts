@@ -357,8 +357,8 @@ const ON_SIDE = 0.25
  * the image's border. The lattice point where the ring reaches the border lies up to
  * a pixel off the side's line, so a short edge often leads from the line to it. The
  * bend goes where the ring's points along that edge lie on the side's line (`ON_SIDE`,
- * or half a pixel for one still on the lattice) and the line meets the border within
- * `BORDER_SLIDE` of the lattice point.
+ * or half a pixel's width across the line for one still on the lattice) and the line
+ * meets the border within `BORDER_SLIDE` of the lattice point.
  *
  * Only a side that meets an edge along the border runs on: two that meet at one
  * point of it would close the ring to a line. The ring's first vertex stays.
